@@ -3,12 +3,12 @@
   "manifestVersion": "1.17",
   "version": "1.0.0",
   "id": "${{MICROSOFT_APP_ID}}",
-  "packageName": "com.aphl.pubhealth.rfp",
+  "packageName": "com.graviton.pubhealth.rfp",
   "developer": {
-    "name": "APHL / Graviton Labs",
-    "websiteUrl": "https://www.aphl.org",
-    "privacyUrl": "https://www.aphl.org/privacy",
-    "termsOfUseUrl": "https://www.aphl.org/terms"
+    "name": "Graviton Labs",
+    "websiteUrl": "https://www.graviton-labs.com",
+    "privacyUrl": "https://www.graviton-labs.com/privacy",
+    "termsOfUseUrl": "https://www.graviton-labs.com/terms"
   },
   "icons": {
     "color": "color.png",
@@ -19,8 +19,8 @@
     "full": "Public Health RFP Generator"
   },
   "description": {
-    "short": "AI-powered RFP generation for APHL member laboratories",
-    "full": "Generate, review, and manage public health laboratory RFPs using AI grounded on the APHL cooperative agreement corpus. Drafts are evaluated against 5 quality dimensions before being saved to SharePoint."
+    "short": "AI-powered RFP generation for member laboratories",
+    "full": "Generate, review, and manage public health laboratory RFPs using AI grounded on a cooperative agreement corpus. Drafts are evaluated against 5 quality dimensions before being saved to SharePoint."
   },
   "accentColor": "#0369A1",
   "bots": [
@@ -47,5 +47,7 @@
     }
   ],
   "permissions": ["identity", "messageTeamMembers"],
-  "validDomains": []
+  "validDomains": [
+    "ca-pubhealth-api-2gdlihbjsb5rk.wittysmoke-fc94257b.eastus.azurecontainerapps.io"
+  ]
 }
