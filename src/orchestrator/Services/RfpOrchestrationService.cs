@@ -124,9 +124,9 @@ public class RfpOrchestrationService(
         };
     }
 
-    // Boilerplate sections: templated content, no creative grounding needed — use gpt-4o-mini.
+    // Boilerplate sections: templated content, no creative grounding needed — use gpt-6-luna.
     // Creative/grounded sections (Background, ScopeOfWork, EvaluationCriteria, FundingParameters,
-    // Eligibility) use the fine-tuned GPT-4o for domain accuracy.
+    // Eligibility) use gpt-6-sol for domain accuracy.
     private static readonly HashSet<string> MiniSections =
     [
         SectionType.ReportingRequirements,
@@ -189,11 +189,26 @@ public class RfpOrchestrationService(
         history.AddSystemMessage(systemMessage);
         history.AddUserMessage(userMessage);
 
+        // The gpt-6 deployments reject the legacy max_tokens with a 400, and
+        // spend part of the output limit on hidden reasoning unless told
+        // otherwise (tested against the real deployments, 2026-12).
+        // SetNewMaxCompletionTokensEnabled makes the connector send MaxTokens
+        // as max_completion_tokens; ReasoningEffort "none" disables the hidden
+        // reasoning. Proven by the stub-server request capture in the row's
+        // proof (qitem-20261217031044-2e4efde91d55224b).
+        // SKEXP0010 suppressed deliberately: SetNewMaxCompletionTokensEnabled
+        // is the only mechanism in SK 1.71.0 that emits max_completion_tokens
+        // (verified against the connector's metadata — there is no plain
+        // MaxCompletionTokens property), and the row directs this switch.
+#pragma warning disable SKEXP0010
         var settings = new AzureOpenAIPromptExecutionSettings
         {
             MaxTokens = 1200,
+            SetNewMaxCompletionTokensEnabled = true,
+            ReasoningEffort = "none",
             Temperature = 0.2,
         };
+#pragma warning restore SKEXP0010
 
         var response = await chat.GetChatMessageContentAsync(history, settings, kernel, cancellationToken);
 
