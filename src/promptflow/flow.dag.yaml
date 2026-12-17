@@ -38,6 +38,7 @@ nodes:
       deployment_name: gpt-6-sol
       temperature: 0
       max_completion_tokens: 64
+      reasoning_effort: none
       description: ${inputs.description}
       program_area_hint: ${inputs.program_area}
     connection: azure_openai_connection

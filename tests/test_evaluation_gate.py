@@ -245,6 +245,10 @@ def _reload_evaluator_with_patched_sdk(module_name, sdk_class_name):
          patch("azure.ai.evaluation.AzureOpenAIModelConfiguration"), \
          patch("azure.identity.DefaultAzureCredential"):
         importlib.reload(module)
+    # Restore the real module before returning: the patched reload would
+    # otherwise leave _evaluator a MagicMock for the rest of the test session,
+    # and a later test could get a meaningless score instead of an error.
+    importlib.reload(importlib.import_module(module_name))
     return mock_cls
 
 
@@ -260,3 +264,18 @@ def test_groundedness_evaluator_built_with_is_reasoning_model():
         "evaluators.groundedness", "GroundednessEvaluator")
     assert mock_cls.call_count == 1
     assert mock_cls.call_args.kwargs.get("is_reasoning_model") is True
+
+
+def test_evaluator_modules_hold_real_sdk_objects_after_the_reload_tests():
+    """Runs after the two reload tests above (pytest keeps definition order
+    within a file): the modules must hold the real SDK evaluator objects
+    again — not the patched reload's MagicMocks — so no later test can get a
+    meaningless score instead of an error."""
+    from unittest.mock import MagicMock
+    import azure.ai.evaluation
+    from evaluators import coherence, groundedness
+
+    assert not isinstance(coherence._evaluator, MagicMock)
+    assert not isinstance(groundedness._evaluator, MagicMock)
+    assert isinstance(coherence._evaluator, azure.ai.evaluation.CoherenceEvaluator)
+    assert isinstance(groundedness._evaluator, azure.ai.evaluation.GroundednessEvaluator)
