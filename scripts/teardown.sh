@@ -1,9 +1,12 @@
 #!/bin/bash
 # Tears down all Azure resources for this environment.
-# Purges soft-deleted Key Vault, Cognitive Services, and APIM, deletes the
-# bot's Entra ID App Registration + Service Principal, and deletes the Fabric
-# workspace — all tenant-level/Fabric-service objects that live outside the
-# Azure resource group `azd down` deletes, so they survive it untouched.
+# Purges soft-deleted Key Vault, Cognitive Services, and APIM — Cognitive
+# Services and APIM purges are limited to resources recorded from THIS
+# environment's resource group below, because the subscription is shared and
+# a purge cannot be undone — deletes the bot's Entra ID App Registration +
+# Service Principal, and deletes the Fabric workspace: all
+# tenant-level/Fabric-service objects that live outside the Azure resource
+# group `azd down` deletes, so they survive it untouched.
 set -e
 
 echo "=== Teardown: Public Health RFP POC ==="
@@ -23,6 +26,22 @@ ENV_NAME=$(azd env get-value AZURE_ENV_NAME 2>/dev/null || echo "")
 BOT_APP_ID=$(azd env get-value BOT_APP_ID 2>/dev/null || echo "")
 FABRIC_WORKSPACE_ID=$(azd env get-value FABRIC_WORKSPACE_ID 2>/dev/null || echo "")
 
+# Record the names of this environment's purge-able resources NOW, while the
+# resource group still exists. Steps [2/6] and [3/6] may only purge
+# soft-deleted resources whose names appear in these lists: the subscription
+# is shared, and a purge cannot be undone. If a lookup fails or returns
+# nothing, the names are unknown and the purge steps skip everything.
+OUR_COG_SERVICES=$(az cognitiveservices account list -g "$RESOURCE_GROUP" \
+  --query "[].name" -o tsv 2>/dev/null || echo "")
+OUR_APIM_NAMES=$(az apim list -g "$RESOURCE_GROUP" \
+  --query "[].name" -o tsv 2>/dev/null || echo "")
+if [ -n "$OUR_COG_SERVICES" ]; then
+  echo "      Recorded Cognitive Services for purge scoping: $(echo "$OUR_COG_SERVICES" | tr '\n' ' ')"
+fi
+if [ -n "$OUR_APIM_NAMES" ]; then
+  echo "      Recorded APIM instances for purge scoping: $(echo "$OUR_APIM_NAMES" | tr '\n' ' ')"
+fi
+
 echo ""
 echo "[1/6] Running azd down (deletes resource group + all resources)..."
 # --force skips interactive confirmation, --purge purges soft-deleted KV and Cognitive Services
@@ -39,38 +58,58 @@ azd env set AZURE_LOCATION "$AZURE_LOCATION"
 echo "      ✓ AZURE_LOCATION restored: $AZURE_LOCATION (next 'azd up' can run unattended)"
 
 echo ""
-echo "[2/6] Purging any remaining soft-deleted Cognitive Services accounts..."
-# azd --purge covers Key Vault; Cognitive Services soft-delete needs a separate purge
-if [ -n "$RESOURCE_GROUP" ] && [ -n "$AZURE_LOCATION" ]; then
+echo "[2/6] Purging remaining soft-deleted Cognitive Services accounts from this environment..."
+# azd --purge covers Key Vault; Cognitive Services soft-delete needs a separate
+# purge. Only accounts recorded from this environment's resource group before
+# azd down are purged — the subscription is shared and a purge cannot be
+# undone, so any soft-deleted account we did not record here is skipped.
+if [ -n "$OUR_COG_SERVICES" ]; then
   DELETED=$(az cognitiveservices account list-deleted \
     --query "[?location=='${AZURE_LOCATION}'].name" -o tsv 2>/dev/null || echo "")
   if [ -n "$DELETED" ]; then
     while IFS= read -r acct; do
-      echo "      Purging deleted Cognitive Services: $acct"
-      az cognitiveservices account purge \
-        --name "$acct" \
-        --location "$AZURE_LOCATION" \
-        --resource-group "$RESOURCE_GROUP" 2>/dev/null || true
+      [ -z "$acct" ] && continue
+      if grep -qxF -- "$acct" <<< "$OUR_COG_SERVICES"; then
+        echo "      Purging deleted Cognitive Services: $acct"
+        az cognitiveservices account purge \
+          --name "$acct" \
+          --location "$AZURE_LOCATION" \
+          --resource-group "$RESOURCE_GROUP" 2>/dev/null || true
+      else
+        echo "      Skipping (not recorded from this environment): $acct"
+      fi
     done <<< "$DELETED"
   else
     echo "      No soft-deleted Cognitive Services found."
   fi
+else
+  echo "      Resource-group account names unknown — purging nothing (shared subscription)."
 fi
 
 echo ""
-echo "[3/6] Purging any remaining soft-deleted API Management instances..."
+echo "[3/6] Purging remaining soft-deleted API Management instances from this environment..."
 # API Management soft-deletes on removal too; azd --purge doesn't cover it.
+# Same scoping rule as step [2/6]: only instances recorded from this
+# environment's resource group before azd down.
 # Name/location come straight from the deleted-service list to avoid region
 # string-format mismatches (e.g. 'eastus' vs 'East US').
-DELETED_APIM=$(az apim deletedservice list --query "[].[name,location]" -o tsv 2>/dev/null || echo "")
-if [ -n "$DELETED_APIM" ]; then
-  while IFS=$'\t' read -r svc_name svc_location; do
-    [ -z "$svc_name" ] && continue
-    echo "      Purging deleted APIM: $svc_name ($svc_location)"
-    az apim deletedservice purge --service-name "$svc_name" --location "$svc_location" 2>/dev/null || true
-  done <<< "$DELETED_APIM"
+if [ -n "$OUR_APIM_NAMES" ]; then
+  DELETED_APIM=$(az apim deletedservice list --query "[].[name,location]" -o tsv 2>/dev/null || echo "")
+  if [ -n "$DELETED_APIM" ]; then
+    while IFS=$'\t' read -r svc_name svc_location; do
+      [ -z "$svc_name" ] && continue
+      if grep -qxF -- "$svc_name" <<< "$OUR_APIM_NAMES"; then
+        echo "      Purging deleted APIM: $svc_name ($svc_location)"
+        az apim deletedservice purge --service-name "$svc_name" --location "$svc_location" 2>/dev/null || true
+      else
+        echo "      Skipping (not recorded from this environment): $svc_name ($svc_location)"
+      fi
+    done <<< "$DELETED_APIM"
+  else
+    echo "      No soft-deleted APIM instances found."
+  fi
 else
-  echo "      No soft-deleted APIM instances found."
+  echo "      Resource-group APIM names unknown — purging nothing (shared subscription)."
 fi
 
 echo ""
