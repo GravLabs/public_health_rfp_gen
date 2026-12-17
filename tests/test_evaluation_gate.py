@@ -196,3 +196,34 @@ def test_score_coherence_normalizes_sdk_likert_score():
     with patch.object(coherence, "_evaluator", return_value={"coherence": 5.0}):
         score = coherence.score_coherence("Some RFP text.")
     assert score == 1.0  # (5.0 - 1.0) / 4.0
+
+
+# ── LLM evaluators see the whole draft ──────────────────────────────────────
+
+LONG_DRAFT = "Public health laboratory surveillance. " * 500 + "END OF DRAFT"
+
+
+class _RecordingEvaluator:
+    def __init__(self, metric):
+        self.metric = metric
+        self.kwargs = None
+
+    def __call__(self, **kwargs):
+        self.kwargs = kwargs
+        return {self.metric: 5.0}
+
+
+def test_coherence_scores_the_full_text(monkeypatch):
+    from evaluators import coherence
+    recorder = _RecordingEvaluator("coherence")
+    monkeypatch.setattr(coherence, "_evaluator", recorder)
+    assert coherence.score_coherence(LONG_DRAFT) == 1.0
+    assert recorder.kwargs["response"] == LONG_DRAFT
+
+
+def test_groundedness_scores_the_full_text(monkeypatch):
+    from evaluators import groundedness
+    recorder = _RecordingEvaluator("groundedness")
+    monkeypatch.setattr(groundedness, "_evaluator", recorder)
+    assert groundedness.score_groundedness(LONG_DRAFT, {"program_area": "PREP"}) == 1.0
+    assert recorder.kwargs["response"] == LONG_DRAFT
