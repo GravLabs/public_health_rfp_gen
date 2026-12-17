@@ -18,6 +18,11 @@ public class RfpOrchestrationService(
 {
     private static readonly JsonSerializerOptions JsonOpts = new() { WriteIndented = true };
 
+    // The one final-report deadline. Every section call sees it, so two sections
+    // cannot give different deadlines (a live draft once said 30 days in Scope of
+    // Work and 90 in Reporting Requirements, and failed the coherence gate).
+    internal const int FinalReportDueDays = 90;
+
     private static readonly Dictionary<string, (string prompt, int minWords)> SectionPrompts = new()
     {
         [SectionType.Background] = (
@@ -52,7 +57,7 @@ public class RfpOrchestrationService(
         [SectionType.ReportingRequirements] = (
             "Write the Reporting Requirements section as a bulleted list. " +
             "Include: frequency (monthly/quarterly/semi-annual/annual), report type, recipient, " +
-            "and due date for each requirement. Must include a final report 90 days post-period of performance.",
+            $"and due date for each requirement. Must include a final report due {FinalReportDueDays} days after the period of performance ends.",
             80),
 
         [SectionType.BudgetRequirements] = (
@@ -163,6 +168,11 @@ public class RfpOrchestrationService(
             - Cost Sharing: {(request.CostSharingRequired ? "Required" : "Not required")}
             - Fiscal Year: {request.FiscalYear ?? "2024"}
             - Key Requirements: {string.Join("; ", request.KeyRequirements)}
+            - Final Report: due {FinalReportDueDays} days after the period of performance ends
+
+            REPORTING DEADLINES: each section is written separately, so state report due dates only in the
+            Reporting Requirements section. Any other section that mentions a report refers to the Reporting
+            Requirements section instead of giving its own deadline.
 
             GROUNDING CONTEXT FROM SIMILAR RFPs (inform style and technical content):
             {groundingContext}
