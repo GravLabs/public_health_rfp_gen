@@ -81,3 +81,25 @@ async def test_chat_request_custom_limit_and_json_mode(monkeypatch):
     assert "max_tokens" not in body
     assert body["reasoning_effort"] == "none"
     assert body["response_format"] == {"type": "json_object"}
+
+@pytest.mark.asyncio
+async def test_review_sends_the_whole_proposal():
+    """Only the first 8,000 characters used to reach the model, with no warning."""
+    text = "Methods. " * 2000 + "LAST LINE OF THE PROPOSAL"
+    chat = AsyncMock(return_value='{"scores": {}, "total_score": 0, "recommendation": "revise", "flags": []}')
+    with patch.object(main, "_azure_openai_chat", chat):
+        await main.review_proposal(main.ReviewRequest(proposal_text=text))
+
+    assert text in chat.call_args.args[0][-1]["content"]
+
+
+@pytest.mark.asyncio
+async def test_audit_budget_sends_the_whole_budget_with_room_for_the_answer():
+    """An unallowable cost after character 8,000 used to go unchecked."""
+    text = "Reagents $1,000. " * 1000 + "Alcohol for staff party $5,000"
+    chat = AsyncMock(return_value='{"line_items": [], "flags": [], "recommendation": "revise"}')
+    with patch.object(main, "_azure_openai_chat", chat):
+        await main.audit_budget(main.BudgetAuditRequest(budget_text=text, total_funding=2500000))
+
+    assert text in chat.call_args.args[0][-1]["content"]
+    assert chat.call_args.kwargs["max_tokens"] == 8000
