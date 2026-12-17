@@ -329,7 +329,7 @@
     <div class="tags">
       <span class="tag blue">Azure AI Foundry</span>
       <span class="tag blue">APIM AI Gateway</span>
-      <span class="tag blue">GPT-4o Fine-Tuned</span>
+      <span class="tag blue">gpt-6-sol / gpt-6-luna</span>
       <span class="tag green">Teams Bot Framework</span>
       <span class="tag green">FastAPI</span>
       <span class="tag green">Semantic Kernel</span>
@@ -342,7 +342,7 @@
   <!-- ── System Overview ─────────────────────────────────────────────────────── -->
   <section id="overview">
     <h2>System Overview</h2>
-    <p>End-to-end flow: Teams Bot → FastAPI → APIM AI Gateway → Azure AI Foundry Agents → Prompt Flow DAG → Evaluation Gate → SharePoint. Data ingest runs as a separate Fabric pipeline from SharePoint into AI Search.</p>
+    <p>End-to-end flow: Teams Bot → FastAPI → .NET Semantic Kernel Orchestrator → APIM AI Gateway → Azure AI Foundry models (gpt-6-sol / gpt-6-luna) → Evaluation Gate → SharePoint. Data ingest runs as a separate Fabric pipeline from SharePoint into AI Search.</p>
 
     <div class="diagram">
       <pre class="mermaid">
@@ -365,8 +365,8 @@ graph TB
   subgraph AI["Azure AI Foundry"]
     direction TB
     AG["Agent Service\nCoordinator + 5 Specialists"]
-    PF["Prompt Flow DAG\nClassify → Search → Generate → Evaluate"]
-    FT["Fine-Tuned GPT-4o\n50-RFP domain adaptation"]
+    PF["Prompt Flow DAG\nin repo — not deployed"]
+    FT["Foundry Models\ngpt-6-sol / gpt-6-luna"]
     EV["AI Evaluations SDK\n5-dimension gate"]
     CS["Content Safety\nPII + harmful content"]
   end
@@ -812,7 +812,7 @@ flowchart TD
           <tr>
             <td>Groundedness scoring</td>
             <td><code>gpt-6-luna</code></td>
-            <td>Structured 1–5 Likert rubric; ~20× cheaper than gpt-6-sol with equivalent accuracy on classification tasks</td>
+            <td>Structured 1–5 Likert rubric; ~20× cheaper than gpt-6-sol</td>
           </tr>
           <tr>
             <td>Coherence scoring</td>
@@ -821,8 +821,8 @@ flowchart TD
           </tr>
           <tr>
             <td>Parameter accuracy audit</td>
-            <td><code>gpt-6-sol</code></td>
-            <td>Arithmetic comparison (requested amount vs. budget ceiling, duration vs. period limits); structured JSON extraction via function calling</td>
+            <td>Rule-based (no model)</td>
+            <td>Arithmetic comparison (requested amount vs. budget ceiling, duration vs. period limits); deterministic matching of funding parameters against the input spec — no LLM call</td>
           </tr>
           <tr>
             <td>Budget audit</td>
@@ -831,13 +831,13 @@ flowchart TD
           </tr>
           <tr>
             <td>Intent classification</td>
-            <td><code>gpt-6-luna</code></td>
-            <td>Low-latency routing decision; single-label classification from a fixed taxonomy</td>
+            <td><code>gpt-6-sol</code></td>
+            <td>Low-latency routing decision; single-label classification from a fixed taxonomy (<code>/classify</code> goes through <code>_azure_openai_chat</code>, which uses <code>AZURE_OPENAI_GPT_DEPLOYMENT</code>)</td>
           </tr>
           <tr>
             <td>Embeddings (retrieval)</td>
             <td><code>text-embedding-3-small</code></td>
-            <td>1536-dim vectors; best recall on public health domain corpus in internal benchmarks</td>
+            <td>1536-dim vectors</td>
           </tr>
         </tbody>
       </table>
@@ -858,10 +858,10 @@ model_config = AzureOpenAIModelConfiguration(
 evaluator = GroundednessEvaluator(model_config=model_config, credential=DefaultAzureCredential())</code></pre>
 
     <h3>Estimated cost impact</h3>
-    <p>Eval gate runs on every generated RFP (~8 sections × 5 evaluators). Routing groundedness and coherence to gpt-6-luna reduces evaluation cost by approximately <strong>95%</strong> vs. running all evaluation on gpt-6-sol, with no measurable change in gate accuracy on the evaluation corpus.</p>
+    <p>Eval gate runs on every generated RFP (~8 sections × 5 evaluators). Routing groundedness and coherence to gpt-6-luna reduces evaluation cost by approximately <strong>95%</strong> vs. running all evaluation on gpt-6-sol.</p>
 
     <h3>Section-tiered generation</h3>
-    <p>Not all 8 RFP sections require gpt-6-sol. Three boilerplate sections — <code>reporting_requirements</code>, <code>budget_requirements</code>, and <code>submission_instructions</code> — contain templated, formula-driven content (CFR citations, portal deadlines, allowable cost lists) that gpt-6-luna produces equivalently at ~20× lower cost. The remaining five sections (Background, Funding Parameters, Eligibility, Scope of Work, Evaluation Criteria) stay on gpt-6-sol where domain grounding matters.</p>
+    <p>Not all 8 RFP sections require gpt-6-sol. Three boilerplate sections — <code>reporting_requirements</code>, <code>budget_requirements</code>, and <code>submission_instructions</code> — contain templated, formula-driven content (CFR citations, portal deadlines, allowable cost lists) that gpt-6-luna produces at ~20× lower cost. The remaining five sections (Background, Funding Parameters, Eligibility, Scope of Work, Evaluation Criteria) stay on gpt-6-sol where domain grounding matters.</p>
     <p>The orchestrator registers both services in the Semantic Kernel and selects by section key:</p>
     <pre><code><span class="comment">// RfpOrchestrationService.cs</span>
 <span class="kw">private static readonly</span> HashSet&lt;<span class="kw">string</span>&gt; MiniSections =
@@ -896,13 +896,13 @@ evaluator = GroundednessEvaluator(model_config=model_config, credential=DefaultA
     """</span>;</code></pre>
 
     <h3>Embedding model</h3>
-    <p>Retrieval uses <code>text-embedding-3-small</code> instead of <code>text-embedding-3-large</code> — 5× cheaper with ~3% quality difference on standard retrieval benchmarks. Benchmark against the full corpus before upgrading to large in production if recall drops measurably.</p>
+    <p>Retrieval uses <code>text-embedding-3-small</code> (1536 dims; $0.02 per 1M tokens per <code>budget_monitor.py</code>) instead of <code>text-embedding-3-large</code>. Benchmark against the full corpus before upgrading to large in production if recall drops measurably.</p>
   </section>
 
   <!-- ── Agent Topology ─────────────────────────────────────────────────────── -->
   <section id="agents">
     <h2>Agent Topology — Azure AI Foundry Agent Service</h2>
-    <p>Multi-agent architecture using <code>AgentsClient</code> (azure-ai-projects SDK). The Coordinator agent routes to specialist agents based on intent classification.</p>
+    <p>Multi-agent architecture using <code>AIProjectClient</code> (azure-ai-projects SDK). The Coordinator agent routes to specialist agents based on intent classification.</p>
 
     <div class="diagram">
       <pre class="mermaid">
@@ -931,12 +931,13 @@ agent = client.agents.create_agent(
     instructions=GENERATION_SYSTEM_PROMPT,
     tools=search_tool_definitions,
 )</code></pre>
+    <p>The fine-tuned deployment named here is not deployed by this repo.</p>
   </section>
 
   <!-- ── Fine-Tuning ─────────────────────────────────────────────────────────── -->
   <section id="finetune">
     <h2>Fine-Tuning Pipeline — AI Foundry</h2>
-    <p>GPT-4o domain adaptation on the 50-RFP public health corpus. Training data is formatted as supervised chat completions (system + user + assistant triplets, one per RFP section).</p>
+    <p>GPT-4o domain adaptation on the 50-RFP public health corpus — a past exercise; the fine-tuned deployment is not deployed by this repo. Training data is formatted as supervised chat completions (system + user + assistant triplets, one per RFP section).</p>
 
     <div class="diagram">
       <pre class="mermaid">
@@ -975,7 +976,7 @@ flowchart TD
   <!-- ── Evaluation Gate ─────────────────────────────────────────────────────── -->
   <section id="evaluation">
     <h2>Evaluation Gate — 5 Dimensions</h2>
-    <p>Two evaluators are AI-assisted via the <code>azure-ai-evaluation</code> SDK (<code>GroundednessEvaluator</code>, <code>CoherenceEvaluator</code>), judged by the <code>AZURE_OPENAI_MINI_DEPLOYMENT</code> deployment (default <code>gpt-6-luna</code>); three are rule-based. A draft must pass all five to proceed. Individual failures return dimension-level failure reasons.</p>
+    <p>Two evaluators are AI-assisted via the <code>azure-ai-evaluation</code> SDK (<code>GroundednessEvaluator</code>, <code>CoherenceEvaluator</code>), judged by the <code>AZURE_OPENAI_MINI_DEPLOYMENT</code> deployment (default <code>gpt-6-luna</code>); three are rule-based. Four dimensions block a draft that falls below their threshold; groundedness is reported but never blocks — the gate grounds against the input parameters, not retrieved document chunks, so a low score is informational. Individual failures return dimension-level failure reasons.</p>
 
     <div class="table-wrap">
       <table>
@@ -986,13 +987,13 @@ flowchart TD
           <tr>
             <td><strong>Groundedness</strong></td>
             <td>AI-assisted (azure-ai-evaluation, gpt-6-luna judge)</td>
-            <td class="right">≥ 0.80</td>
-            <td>All factual claims traceable to retrieved corpus chunks</td>
+            <td class="right">≥ 0.85</td>
+            <td>Draft scored against the input parameters (program area, sponsor, funding, period) — informational, never blocking</td>
           </tr>
           <tr>
             <td><strong>Completeness</strong></td>
             <td>Rule-based (section presence + word minimums)</td>
-            <td class="right">≥ 0.80</td>
+            <td class="right">1.00</td>
             <td>All 8 required sections present and substantive</td>
           </tr>
           <tr>
@@ -1004,13 +1005,13 @@ flowchart TD
           <tr>
             <td><strong>Compliance</strong></td>
             <td>Rule-based (phrase match)</td>
-            <td class="right">≥ 0.80</td>
+            <td class="right">≥ 0.50</td>
             <td>Required compliance phrases present; prohibited terms absent</td>
           </tr>
           <tr>
             <td><strong>Coherence</strong></td>
             <td>AI-assisted (azure-ai-evaluation, gpt-6-luna judge)</td>
-            <td class="right">≥ 0.75</td>
+            <td class="right">≥ 0.80</td>
             <td>Logical flow, consistent terminology, no internal contradictions</td>
           </tr>
         </tbody>
@@ -1046,7 +1047,7 @@ score = (float(result.get(<span class="str">"groundedness"</span>, 3.0)) - 1.0) 
     <h2>Content Safety</h2>
     <p>Azure AI Content Safety is called on all inbound user requests before generation begins. Blocks PII, harmful content, and select-agent references. Integrated in FastAPI lifespan via <code>ContentSafetyClient(DefaultAzureCredential())</code>.</p>
     <div class="callout red">
-      <strong>Select agent handling:</strong> The compliance evaluator includes a rule that rejects any draft containing select-agent pathogen names in a non-regulatory context. This is a defense-in-depth layer on top of Content Safety — both must pass.
+      <strong>Select agent handling:</strong> The compliance evaluator's prohibited patterns reject drafts that tie international partners, sharing or transfer to select-agent pathogens or sequences (within 30 characters). This is a defense-in-depth layer on top of Content Safety — both must pass.
     </div>
   </section>
 
@@ -1068,7 +1069,7 @@ score = (float(result.get(<span class="str">"groundedness"</span>, 3.0)) - 1.0) 
           <tr><td class="mono-cell">program_area</td><td>String (filterable)</td><td>Taxonomy classification</td></tr>
           <tr><td class="mono-cell">sponsor</td><td>String (filterable)</td><td>CDC, HRSA, HHS, etc.</td></tr>
           <tr><td class="mono-cell">content</td><td>String (searchable)</td><td>Raw chunk text — BM25 keyword search</td></tr>
-          <tr><td class="mono-cell">content_vector</td><td>Collection(Single) 3072</td><td>HNSW; embedded with text-embedding-3-large</td></tr>
+          <tr><td class="mono-cell">content_vector</td><td>Collection(Single) 1536</td><td>HNSW; embedded with text-embedding-3-small</td></tr>
           <tr><td class="mono-cell">amount_usd</td><td>Int64 (filterable)</td><td>Total award amount for parameter matching</td></tr>
           <tr><td class="mono-cell">performance_period_months</td><td>Int32 (filterable)</td><td>Duration in months</td></tr>
         </tbody>
@@ -1170,7 +1171,7 @@ score = (float(result.get(<span class="str">"groundedness"</span>, 3.0)) - 1.0) 
           <tr><td class="mono-cell">pubhealth.gate_decision</td><td>PASS</td><td>Gate pass/fail for this generation</td></tr>
           <tr><td class="mono-cell">llm.prompt_tokens</td><td>16591</td><td>Token cost tracking</td></tr>
           <tr><td class="mono-cell">llm.completion_tokens</td><td>2229</td><td>Token cost tracking</td></tr>
-          <tr><td class="mono-cell">llm.estimated_cost_usd</td><td>0.063768</td><td>Per-draft cost at GPT-4o rates</td></tr>
+          <tr><td class="mono-cell">llm.estimated_cost_usd</td><td>0.063768</td><td>Per-draft cost, measured in August 2026 with the previous models</td></tr>
           <tr><td class="mono-cell">eval.completeness</td><td>1.0</td><td>Section-completeness evaluator score</td></tr>
           <tr><td class="mono-cell">eval.groundedness</td><td>1.0</td><td>Groundedness evaluator score</td></tr>
           <tr><td class="mono-cell">eval.coherence</td><td>1.0</td><td>Coherence evaluator score</td></tr>
@@ -1182,7 +1183,7 @@ score = (float(result.get(<span class="str">"groundedness"</span>, 3.0)) - 1.0) 
 
     <p>An Azure Monitor Workbook ("Public Health RFP — Generation Metrics") reads these directly: cost-per-draft over time, gate pass/fail rate, eval score trends, and hourly token usage — all backed by live KQL queries against <code>AppRequests</code>, not a separate export pipeline.</p>
 
-    <p><strong>Real measured cost</strong>: ~$0.04–0.06 per draft at GPT-4o pricing, varying with section length (e.g. 15,491 prompt + 2,317 completion tokens → $0.0619). Note the streaming path (<code>/generate/stream</code>, what the Teams bot uses) captures real per-section token counts from the orchestrator — an earlier version of this pipeline hardcoded zero here, which would have under-reported cost for every real Teams conversation.</p>
+    <p><strong>Real measured cost</strong>: ~$0.04–0.06 per draft, measured in August 2026 with the previous models, varying with section length (e.g. 15,491 prompt + 2,317 completion tokens → $0.0619). Note the streaming path (<code>/generate/stream</code>, what the Teams bot uses) captures real per-section token counts from the orchestrator — an earlier version of this pipeline hardcoded zero here, which would have under-reported cost for every real Teams conversation.</p>
 
     <p>Key file: <code>src/api/observability.py</code> — <code>record_generation_span()</code>/<code>record_evaluation_span()</code>, called from <code>src/api/main.py</code>'s generation endpoints. Must be wired up synchronously right after <code>FastAPI()</code> construction, not inside the async <code>lifespan</code> handler — <code>FastAPIInstrumentor</code> has to wrap the app before Starlette's middleware stack is built, or it silently never captures anything. <code>src/api/budget_monitor.py</code>'s <code>session_tracker</code> accumulates per-process token/cost totals, exposed via <code>GET /budget</code>; a separate <code>BudgetMonitor</code> class queries Azure Cost Management for actual tenant spend when <code>AZURE_SUBSCRIPTION_ID</code>/<code>AZURE_RESOURCE_GROUP</code> are configured on the container (optional — not required for the session-level cost tracking above).</p>
   </section>
@@ -1271,7 +1272,7 @@ score = (float(result.get(<span class="str">"groundedness"</span>, 3.0)) - 1.0) 
         </thead>
         <tbody>
           <tr>
-            <td>Foundry Models — GPT-4o/mini generation + evaluation + embeddings, actual token usage</td>
+            <td>Foundry Models — generation + evaluation + embeddings, actual token usage (measured in August 2026 with the previous models)</td>
             <td>Pay-as-you-go</td>
             <td class="right">$0.90 measured (Aug 24–27 testing) → light POC cadence</td>
             <td>Pay-as-you-go, 50 RFPs/mo</td>
@@ -1351,9 +1352,6 @@ score = (float(result.get(<span class="str">"groundedness"</span>, 3.0)) - 1.0) 
       <strong>Fabric F2 is the dominant remaining production cost.</strong> Deferring Fabric and using Azure Synapse Analytics serverless (~$5/TB queried) or Power BI PPU ($20/user/mo) saves $400–530/month. Recommended until generation volume justifies dedicated capacity.
     </div>
     <div class="callout info">
-      <strong>PTU breakeven:</strong> At ~300K tokens/day gpt-6-sol generation, a PTU reservation becomes cheaper than pay-as-you-go. Below that threshold, pay-as-you-go is lower cost.
-    </div>
-    <div class="callout info">
       <strong>Budget ceiling:</strong> <code>MONTHLY_BUDGET_USD</code> sets the budget alert (<code>infra/main.bicep</code>, <code>budget.bicep</code>) and defaults to $2,500 when unset — headroom over the measured ~$780–800/mo POC run rate to absorb heavier testing or a partial rollout without re-tuning the alert.
     </div>
   </section>
@@ -1375,7 +1373,7 @@ score = (float(result.get(<span class="str">"groundedness"</span>, 3.0)) - 1.0) 
         <h3>Phase 2 — Fine-Tuning + Evaluation (Week 2)</h3>
         <ul>
           <li>Run <code>src/training/prepare_finetune_data.py</code> to produce JSONL training files</li>
-          <li>Submit fine-tuning job via AI Foundry; register deployment as <code>gpt-4o-finetuned</code></li>
+          <li>Submit fine-tuning job via AI Foundry; register deployment as <code>gpt-4o-finetuned</code> (not deployed by this repo)</li>
           <li>Register fine-tuned endpoint in APIM backend pool</li>
           <li>Run <code>src/golden/annotator_cli.py</code> to annotate 20+ eval pairs</li>
           <li>Run <code>src/evaluation/run_eval.py</code> against eval pairs; review calibration report</li>
