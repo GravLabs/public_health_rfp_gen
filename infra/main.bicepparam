@@ -10,14 +10,17 @@ param ownerEmail = readEnvironmentVariable('OWNER_EMAIL', 'owner@example.com')
 param botAppId = readEnvironmentVariable('BOT_APP_ID', '')
 
 // Model configuration
-param openAiModelName = 'gpt-4o'
-param openAiModelVersion = '2024-11-20'
+param openAiModelName = 'gpt-6-sol'
+param openAiModelVersion = '2026-09-22'
 param embeddingModelName = 'text-embedding-3-small'
 
 // Cost controls
-param budgetAmountUsd = 500
+// Monthly budget for the Azure Budget Alert, read from the environment so an
+// owner-set cap (e.g. MONTHLY_BUDGET_USD=20) reaches the deployment. The
+// 2500 default matches main.bicep and the README.
+param budgetAmountUsd = int(readEnvironmentVariable('MONTHLY_BUDGET_USD', '2500'))
 
-// Search configuration - Basic tier to stay within $500/mo budget
+// Search configuration - Basic tier to stay within the budgetAmountUsd budget
 param searchSkuName = 'basic'
 
 // Tags applied to all resources

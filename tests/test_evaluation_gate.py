@@ -178,3 +178,104 @@ def test_gate_fails_on_incomplete_draft():
     completeness_score = next(s for s in decision.scores if s.metric == "section_completeness")
     assert not completeness_score.passed
     assert any("missing" in r.lower() for r in decision.blocking_failures)
+
+
+# ── Groundedness/coherence evaluators (azure-ai-evaluation SDK) ────────────────
+
+def test_score_groundedness_normalizes_sdk_likert_score():
+    from unittest.mock import patch
+    from evaluators import groundedness
+    with patch.object(groundedness, "_evaluator", return_value={"groundedness": 4.0}):
+        score = groundedness.score_groundedness("Some RFP text.", {"total_funding": 1_000_000})
+    assert abs(score - 0.75) < 1e-6  # (4.0 - 1.0) / 4.0
+
+
+def test_score_coherence_normalizes_sdk_likert_score():
+    from unittest.mock import patch
+    from evaluators import coherence
+    with patch.object(coherence, "_evaluator", return_value={"coherence": 5.0}):
+        score = coherence.score_coherence("Some RFP text.")
+    assert score == 1.0  # (5.0 - 1.0) / 4.0
+
+
+# ── LLM evaluators see the whole draft ──────────────────────────────────────
+
+LONG_DRAFT = "Public health laboratory surveillance. " * 500 + "END OF DRAFT"
+
+
+class _RecordingEvaluator:
+    def __init__(self, metric):
+        self.metric = metric
+        self.kwargs = None
+
+    def __call__(self, **kwargs):
+        self.kwargs = kwargs
+        return {self.metric: 5.0}
+
+
+def test_coherence_scores_the_full_text(monkeypatch):
+    from evaluators import coherence
+    recorder = _RecordingEvaluator("coherence")
+    monkeypatch.setattr(coherence, "_evaluator", recorder)
+    assert coherence.score_coherence(LONG_DRAFT) == 1.0
+    assert recorder.kwargs["response"] == LONG_DRAFT
+
+
+def test_groundedness_scores_the_full_text(monkeypatch):
+    from evaluators import groundedness
+    recorder = _RecordingEvaluator("groundedness")
+    monkeypatch.setattr(groundedness, "_evaluator", recorder)
+    assert groundedness.score_groundedness(LONG_DRAFT, {"program_area": "PREP"}) == 1.0
+    assert recorder.kwargs["response"] == LONG_DRAFT
+
+
+# ── The evaluators are built with is_reasoning_model=True ────────────────────
+# The gpt-6 deployments reject the legacy chat-completions shape with a 400;
+# the SDK only sends the compatible shape when the evaluator is constructed
+# with is_reasoning_model=True (confirmed against the real deployments,
+# 2026-12). These tests re-import each evaluator module with the SDK classes
+# patched and assert the constructor kwargs — the full-text (>3,000 chars)
+# coverage above is the other half of the same migration.
+
+def _reload_evaluator_with_patched_sdk(module_name, sdk_class_name):
+    import importlib
+    from unittest.mock import patch
+    module = importlib.import_module(module_name)
+    with patch(f"azure.ai.evaluation.{sdk_class_name}") as mock_cls, \
+         patch("azure.ai.evaluation.AzureOpenAIModelConfiguration"), \
+         patch("azure.identity.DefaultAzureCredential"):
+        importlib.reload(module)
+    # Restore the real module before returning: the patched reload would
+    # otherwise leave _evaluator a MagicMock for the rest of the test session,
+    # and a later test could get a meaningless score instead of an error.
+    importlib.reload(importlib.import_module(module_name))
+    return mock_cls
+
+
+def test_coherence_evaluator_built_with_is_reasoning_model():
+    mock_cls = _reload_evaluator_with_patched_sdk(
+        "evaluators.coherence", "CoherenceEvaluator")
+    assert mock_cls.call_count == 1
+    assert mock_cls.call_args.kwargs.get("is_reasoning_model") is True
+
+
+def test_groundedness_evaluator_built_with_is_reasoning_model():
+    mock_cls = _reload_evaluator_with_patched_sdk(
+        "evaluators.groundedness", "GroundednessEvaluator")
+    assert mock_cls.call_count == 1
+    assert mock_cls.call_args.kwargs.get("is_reasoning_model") is True
+
+
+def test_evaluator_modules_hold_real_sdk_objects_after_the_reload_tests():
+    """Runs after the two reload tests above (pytest keeps definition order
+    within a file): the modules must hold the real SDK evaluator objects
+    again — not the patched reload's MagicMocks — so no later test can get a
+    meaningless score instead of an error."""
+    from unittest.mock import MagicMock
+    import azure.ai.evaluation
+    from evaluators import coherence, groundedness
+
+    assert not isinstance(coherence._evaluator, MagicMock)
+    assert not isinstance(groundedness._evaluator, MagicMock)
+    assert isinstance(coherence._evaluator, azure.ai.evaluation.CoherenceEvaluator)
+    assert isinstance(groundedness._evaluator, azure.ai.evaluation.GroundednessEvaluator)

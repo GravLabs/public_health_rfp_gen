@@ -38,7 +38,7 @@ from sharepoint_client import SharePointClient
 from fabric_client import FabricClient
 from observability import setup_observability, tracer, record_generation_span, record_evaluation_span
 from budget_monitor import BudgetMonitor, session_tracker
-from foundry_client import FoundryTracer, FoundryProjectClient
+from foundry_client import FoundryTracer, FoundryProjectClient, ContentSafetyClient
 
 log = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO)
@@ -65,11 +65,12 @@ _sp_client: Optional[SharePointClient] = None
 _fabric_client: Optional[FabricClient] = None
 _budget_monitor: Optional[BudgetMonitor] = None
 _foundry_project_client: Optional[FoundryProjectClient] = None
+_content_safety_client: Optional[ContentSafetyClient] = None
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global _sp_client, _fabric_client, _budget_monitor, _foundry_project_client
+    global _sp_client, _fabric_client, _budget_monitor, _foundry_project_client, _content_safety_client
 
     if SHAREPOINT_SITE_ID:
         _sp_client = SharePointClient(SHAREPOINT_SITE_ID, credential)
@@ -81,6 +82,7 @@ async def lifespan(app: FastAPI):
         _budget_monitor = BudgetMonitor(AZURE_SUBSCRIPTION_ID, AZURE_RESOURCE_GROUP, credential)
         log.info("Budget monitor initialized")
     _foundry_project_client = FoundryProjectClient(credential)
+    _content_safety_client = ContentSafetyClient(credential)
     yield
 
 
@@ -269,6 +271,24 @@ async def _run_evaluation(draft: RfpDraft, request: RfpRequest) -> EvaluationRes
     )
 
 
+async def _check_content_safety(sections: dict[str, str]) -> None:
+    """Hard-blocks on flagged content -- categorically different from a
+    quality-gate failure (a bad score you can still choose to override), so
+    this raises rather than folding into EvaluationResult.failure_reasons.
+    Fails open if Content Safety itself is unreachable/unconfigured (see
+    ContentSafetyClient.is_safe) -- availability of the safety check should
+    not become a reason generation is unavailable entirely."""
+    if not _content_safety_client:
+        return
+    full_text = "\n\n".join(sections.values())
+    is_safe, flagged = await _content_safety_client.is_safe(full_text)
+    if not is_safe:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Content Safety flagged this draft: {', '.join(flagged)}",
+        )
+
+
 async def _persist_draft(draft: RfpDraft, request: RfpRequest, evaluation: EvaluationResult) -> RfpDraft:
     """Persist draft to SharePoint and/or Fabric Lakehouse."""
     sp_url = None
@@ -280,18 +300,25 @@ async def _persist_draft(draft: RfpDraft, request: RfpRequest, evaluation: Evalu
         )
 
     if request.write_to_fabric and _fabric_client:
-        md_content = SharePointClient.draft_to_markdown(draft.rfp_id, draft.sections)
-        fabric_path = await _fabric_client.write_draft_to_lakehouse(draft.draft_id, draft.rfp_id, md_content)
-        await _fabric_client.write_eval_record({
-            "draft_id": draft.draft_id,
-            "rfp_id": draft.rfp_id,
-            "program_area": draft.program_area,
-            "gate_decision": evaluation.gate_decision.value,
-            "scores": evaluation.scores.model_dump(),
-            "failure_reasons": evaluation.failure_reasons,
-            "token_usage": draft.token_usage.model_dump(),
-            "generated_at": draft.generated_at,
-        })
+        try:
+            md_content = SharePointClient.draft_to_markdown(draft.rfp_id, draft.sections)
+            fabric_path = await _fabric_client.write_draft_to_lakehouse(draft.draft_id, draft.rfp_id, md_content)
+            await _fabric_client.write_eval_record({
+                "draft_id": draft.draft_id,
+                "rfp_id": draft.rfp_id,
+                "program_area": draft.program_area,
+                "gate_decision": evaluation.gate_decision.value,
+                "scores": evaluation.scores.model_dump(),
+                "failure_reasons": evaluation.failure_reasons,
+                "token_usage": draft.token_usage.model_dump(),
+                "generated_at": draft.generated_at,
+            })
+        except Exception as e:
+            # Fabric archival is a side-effect, not the point of generation --
+            # a workspace outage/misconfiguration shouldn't turn into a 500
+            # for a draft that was otherwise generated and evaluated fine.
+            log.warning("Fabric write failed for draft %s (continuing without it): %s", draft.draft_id, e)
+            fabric_path = None
 
     return draft.model_copy(update={"sharepoint_url": sp_url, "fabric_lakehouse_path": fabric_path})
 
@@ -311,6 +338,7 @@ async def generate_and_evaluate(request: RfpRequest) -> GenerateAndEvaluateRespo
     """Full pipeline: generate → evaluate gate → optionally persist to SharePoint/Fabric."""
     raw = await _call_orchestrator(request)
     draft = RfpDraft(**raw)
+    await _check_content_safety(draft.sections)
     evaluation = await _run_evaluation(draft, request)
     draft = await _persist_draft(draft, request, evaluation)
 
@@ -410,6 +438,7 @@ async def generate_stream(request: RfpRequest):
                     total_tokens=total_prompt_tokens + total_completion_tokens,
                 ),
             )
+            await _check_content_safety(sections)
             evaluation = await _run_evaluation(draft, request)
             draft = await _persist_draft(draft, request, evaluation)
 
@@ -556,45 +585,57 @@ async def reject_draft(draft_id: str, body: RejectDraftRequest = RejectDraftRequ
     )
 
 
-async def _reevaluate_and_persist_edit(draft_id: str, cached: dict) -> EvaluationResult:
+async def _reevaluate_and_persist_edit(draft_id: str, cached: dict,
+                                       candidate_sections: dict[str, str]) -> EvaluationResult:
     """Shared tail for both /edit (user-typed replacement text) and /edit/ai
-    (LLM-rewritten from an instruction) — cached["sections"] must already
-    reflect the change. Re-runs the gate, resets status to PENDING (an edit
-    un-decides the draft, including one already approved — this does not
-    re-export or retract an earlier SharePoint copy), and archives the new
-    version to Fabric OneLake unconditionally, regardless of the original
-    request's write_to_fabric flag (SharePoint stays approve-only, see /export)."""
+    (LLM-rewritten from an instruction). The candidate sections are checked
+    for content safety BEFORE the cache is touched: a 422-rejected edit must
+    leave the cached draft exactly as it was, or /export would still serve
+    the flagged text. On success, applies the candidate to the cache, re-runs
+    the gate, resets status to PENDING (an edit un-decides the draft,
+    including one already approved — this does not re-export or retract an
+    earlier SharePoint copy), and archives the new version to Fabric OneLake
+    unconditionally, regardless of the original request's write_to_fabric flag
+    (SharePoint stays approve-only, see /export)."""
     draft = RfpDraft(
         draft_id=draft_id,
         rfp_id=cached["rfp_id"],
         program_area=cached["program_area"],
         federal_sponsor=cached["federal_sponsor"],
         generated_at=cached["generated_at"],
-        sections=cached["sections"],
+        sections=candidate_sections,
         token_usage=cached["token_usage"],
     )
+    await _check_content_safety(candidate_sections)
     evaluation = await _run_evaluation(draft, cached["request"])
 
+    cached["sections"].update(candidate_sections)
     cached["gate_decision"] = evaluation.gate_decision
     cached["status"] = DraftStatus.PENDING
     global _last_draft_id
     _last_draft_id = draft_id
 
     if _fabric_client:
-        cached["edit_version"] += 1
-        md_content = SharePointClient.draft_to_markdown(cached["rfp_id"], cached["sections"])
-        await _fabric_client.write_draft_to_lakehouse(
-            draft_id, cached["rfp_id"], md_content, version=cached["edit_version"],
-        )
-        await _fabric_client.write_eval_record({
-            "draft_id": draft_id,
-            "rfp_id": cached["rfp_id"],
-            "program_area": cached["program_area"],
-            "gate_decision": evaluation.gate_decision.value,
-            "scores": evaluation.scores.model_dump(),
-            "failure_reasons": evaluation.failure_reasons,
-            "edit_version": cached["edit_version"],
-        })
+        try:
+            cached["edit_version"] += 1
+            md_content = SharePointClient.draft_to_markdown(cached["rfp_id"], cached["sections"])
+            await _fabric_client.write_draft_to_lakehouse(
+                draft_id, cached["rfp_id"], md_content, version=cached["edit_version"],
+            )
+            await _fabric_client.write_eval_record({
+                "draft_id": draft_id,
+                "rfp_id": cached["rfp_id"],
+                "program_area": cached["program_area"],
+                "gate_decision": evaluation.gate_decision.value,
+                "scores": evaluation.scores.model_dump(),
+                "failure_reasons": evaluation.failure_reasons,
+                "edit_version": cached["edit_version"],
+            })
+        except Exception as e:
+            # Same reasoning as _persist_draft: Fabric archival is a
+            # side-effect of the edit, not the point of it -- a workspace
+            # outage shouldn't turn an otherwise-successful edit into a 500.
+            log.warning("Fabric write failed for edited draft %s (continuing without it): %s", draft_id, e)
 
     return evaluation
 
@@ -607,8 +648,8 @@ async def edit_draft(draft_id: str, body: EditDraftRequest) -> EvaluationResult:
     if not cached:
         raise HTTPException(status_code=404, detail="Draft not found")
 
-    cached["sections"].update(body.sections)
-    return await _reevaluate_and_persist_edit(draft_id, cached)
+    candidate_sections = {**cached["sections"], **body.sections}
+    return await _reevaluate_and_persist_edit(draft_id, cached, candidate_sections)
 
 
 @app.post("/drafts/{draft_id}/edit/ai", response_model=EvaluationResult,
@@ -640,8 +681,8 @@ async def edit_draft_ai(draft_id: str, body: AiEditDraftRequest) -> EvaluationRe
     ], max_tokens=1500, json_mode=True)
     new_text = json.loads(content)["new_text"]
 
-    cached["sections"][body.section_key] = new_text
-    return await _reevaluate_and_persist_edit(draft_id, cached)
+    candidate_sections = {**cached["sections"], body.section_key: new_text}
+    return await _reevaluate_and_persist_edit(draft_id, cached, candidate_sections)
 
 
 @app.get("/sharepoint/corpus", summary="List SharePoint corpus files")
@@ -679,7 +720,7 @@ async def ingest_sharepoint(background_tasks: BackgroundTasks):
 
 @app.get("/budget", summary="Current Azure budget status and LLM cost estimate")
 async def budget_status():
-    """Returns current Azure spend vs $500 budget and per-session LLM cost accumulation."""
+    """Returns current Azure spend vs the monthly budget and per-session LLM cost accumulation."""
     if not _budget_monitor:
         return {
             "status": "budget_monitor_not_configured",
@@ -716,11 +757,20 @@ async def foundry_info():
 async def _azure_openai_chat(messages: list[dict], *, max_tokens: int = 2000, json_mode: bool = False) -> str:
     from azure.identity.aio import DefaultAzureCredential as AsyncCred
     endpoint = os.getenv("AZURE_OPENAI_ENDPOINT", "").rstrip("/")
-    deployment = os.getenv("AZURE_OPENAI_GPT_DEPLOYMENT", "gpt-4o")
+    deployment = os.getenv("AZURE_OPENAI_GPT_DEPLOYMENT", "gpt-6-sol")
     async with AsyncCred() as cred:
         token = await cred.get_token("https://cognitiveservices.azure.com/.default")
     url = f"{endpoint}/openai/deployments/{deployment}/chat/completions?api-version=2024-06-01"
-    body: dict = {"messages": messages, "max_tokens": max_tokens, "temperature": 0.1}
+    # max_completion_tokens (not max_tokens — the gpt-6 deployments reject the
+    # legacy name with a 400) and reasoning_effort "none" (without it the
+    # models spend part of the output limit on hidden reasoning). The internal
+    # kwarg keeps the max_tokens name; callers are unchanged.
+    body: dict = {
+        "messages": messages,
+        "max_completion_tokens": max_tokens,
+        "reasoning_effort": "none",
+        "temperature": 0.1,
+    }
     if json_mode:
         body["response_format"] = {"type": "json_object"}
     async with httpx.AsyncClient(timeout=120) as client:
@@ -765,7 +815,7 @@ async def review_proposal(body: ReviewRequest) -> ReviewResult:
         {"role": "user", "content": (
             f"Evaluation criteria:\n{criteria_list}\n\n"
             f"Program area: {body.program_area or 'Public Health Laboratory'}\n\n"
-            f"Proposal text:\n{body.proposal_text[:8000]}"
+            f"Proposal text:\n{body.proposal_text}"
         )},
     ], max_tokens=2000, json_mode=True)
     data = json.loads(content)
@@ -791,9 +841,11 @@ async def audit_budget(body: BudgetAuditRequest) -> BudgetAuditResult:
         {"role": "user", "content": (
             f"Total award amount: ${body.total_funding:,.0f}\n"
             f"Program area: {body.program_area or 'Public Health Laboratory'}\n\n"
-            f"Budget narrative:\n{body.budget_text[:8000]}"
+            f"Budget narrative:\n{body.budget_text}"
         )},
-    ], max_tokens=2000, json_mode=True)
+        # One answer entry per budget line: a long budget needs more than the
+        # default limit, or the JSON is cut off and cannot be parsed.
+    ], max_tokens=8000, json_mode=True)
     data = json.loads(content)
     line_items = [BudgetLineItem(**li) for li in data.get("line_items", [])]
 

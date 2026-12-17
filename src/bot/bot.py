@@ -337,8 +337,11 @@ def _budget_card(result: dict, subtitle: str) -> dict:
     rec = result.get("recommendation", "revise")
     rec_color = {"approve": "Good", "revise": "Warning", "reject": "Attention"}.get(rec, "Default")
     verified = result.get("total_verified", False)
+    # Unallowable lines first and never left out; the card has room for about 10 rows.
+    items = sorted(result.get("line_items", []), key=lambda li: li.get("allowable", True))
+    shown = max(10, sum(not li.get("allowable", True) for li in items))
     line_rows = []
-    for li in result.get("line_items", [])[:10]:
+    for li in items[:shown]:
         ok = li.get("allowable", True)
         line_rows.append({
             "type": "ColumnSet", "spacing": "None",
@@ -366,6 +369,9 @@ def _budget_card(result: dict, subtitle: str) -> dict:
     if line_rows:
         body += [{"type": "TextBlock", "text": "Line Items",
                   "weight": "Bolder", "size": "Small", "spacing": "Medium"}, *line_rows]
+    if len(items) > shown:
+        body.append({"type": "TextBlock", "text": f"{len(items) - shown} more allowable lines not shown",
+                     "isSubtle": True, "size": "Small", "wrap": True})
     if result.get("flags"):
         body.append({"type": "TextBlock",
                      "text": "Flags: " + "; ".join(result["flags"]),
@@ -726,10 +732,16 @@ class RfpBotHandler(ActivityHandler):
             await _handle_classify(turn_context, text)
             return
         if intent == "review_proposal":
-            await _handle_review(turn_context, text)
+            try:
+                await _handle_review(turn_context, text)
+            except Exception as e:
+                await turn_context.send_activity(f"Proposal review error: {str(e) or type(e).__name__}")
             return
         if intent == "audit_budget":
-            await _handle_budget(turn_context, text)
+            try:
+                await _handle_budget(turn_context, text)
+            except Exception as e:
+                await turn_context.send_activity(f"Budget audit error: {str(e) or type(e).__name__}")
             return
         if intent == "regulatory_watch":
             await _handle_regulatory(turn_context)
