@@ -1,4 +1,4 @@
-fastapi==0.115.5
+fastapi==0.168.1
 uvicorn[standard]==0.32.1
 httpx==0.27.2
 pydantic==2.9.2
@@ -9,19 +9,19 @@ opentelemetry-instrumentation-httpx>=0.49b0
 azure-mgmt-consumption==10.0.0
 azure-mgmt-costmanagement==4.0.1
 python-docx==1.1.2
-botbuilder-core==4.16.1
-botbuilder-schema==4.16.1
-botbuilder-integration-aiohttp==4.16.1
-pypdf==4.3.1
-Markdown==3.7
+botbuilder-core==4.17.1
+botbuilder-schema==4.17.1
+botbuilder-integration-aiohttp==4.17.1
+# 6.21.4 is the lowest version clearing every published advisory against
+# 4.3.1 and its text extraction is byte-identical to 4.3.1 on a real PDF;
+# 7.x changes table-extraction whitespace, so it is not used here.
+pypdf==6.21.4
+Markdown==3.11.4
 azure-ai-evaluation>=1.0.0
-# botbuilder-integration-aiohttp above hard-pins aiohttp==3.9.5. openai's
-# newer vendored httpx/aiohttp compat transport (pulled in transitively by
-# azure-ai-evaluation) references aiohttp.SocketTimeoutError, which doesn't
-# exist in 3.9.5 -- `pip install` (used by the Docker build, unlike `uv`'s
-# resolver) silently picks a broken combination otherwise, crashing the
-# evaluators' import at runtime. Confirmed live: openai==1.99.0 imports
-# cleanly against aiohttp==3.9.5; the constraint below avoids the newer
-# vendored transport module entirely rather than chasing compatible patch
-# versions of it.
+# openai stays below 2.0.0: azure-ai-evaluation works with it and nothing
+# needs it changed. Historical note: openai's newer vendored httpx/aiohttp
+# compat transport (pulled in transitively by azure-ai-evaluation) crashed
+# against the aiohttp==3.9.5 that botbuilder-integration-aiohttp 4.16.1
+# hard-pinned; 4.17.1 allows aiohttp>=3.10,<4, which resolves that
+# combination.
 openai<2.0.0
