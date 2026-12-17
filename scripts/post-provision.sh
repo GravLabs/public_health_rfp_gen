@@ -326,16 +326,20 @@ else
 fi
 
 echo "[9/9] Writing .env file from AZD environment"
+# Mirror the deployed budget into .env for the API's budget monitor: the same
+# azd env value infra/main.bicepparam reads at provision time, with the same
+# 2500 default main.bicep and the README use. (The retired o3-mini deployment
+# line was removed — nothing in src/ reads AZURE_OPENAI_O3_DEPLOYMENT.)
+MONTHLY_BUDGET_USD=$(azd env get-value MONTHLY_BUDGET_USD 2>/dev/null || echo 2500)
 cat > .env << EOF
 AZURE_SEARCH_ENDPOINT=${SEARCH_ENDPOINT}
 AZURE_OPENAI_ENDPOINT=${OPENAI_ENDPOINT}
 AZURE_OPENAI_GPT_DEPLOYMENT=gpt-4o
 AZURE_OPENAI_MINI_DEPLOYMENT=gpt-4o-mini
-AZURE_OPENAI_O3_DEPLOYMENT=o3-mini
 AZURE_OPENAI_EMBEDDING_DEPLOYMENT=text-embedding-3-small
 APPLICATIONINSIGHTS_CONNECTION_STRING=${APPINSIGHTS_CONN}
 ORCHESTRATOR_URL=http://localhost:5001
-MONTHLY_BUDGET_USD=500
+MONTHLY_BUDGET_USD=${MONTHLY_BUDGET_USD}
 BUDGET_WARN_THRESHOLD=0.80
 BUDGET_CRITICAL_THRESHOLD=0.95
 EOF
@@ -354,7 +358,7 @@ echo "  1. Start orchestrator:  cd src/orchestrator && dotnet run"
 echo "  2. Start API:           cd src/api && uvicorn main:app --reload"
 echo "  3. Run tests:           cd tests && pip install -r requirements-test.txt && pytest -v"
 echo ""
-echo "(Fabric provisioning runs automatically above in step [5/8] once SHAREPOINT_SITE_ID is set --"
+echo "(Fabric provisioning runs automatically above in step [5/9] once SHAREPOINT_SITE_ID is set --"
 echo " no separate fabric/setup.py invocation needed.)"
 
 exit "$FAILED"
