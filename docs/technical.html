@@ -858,7 +858,7 @@ model_config = AzureOpenAIModelConfiguration(
 evaluator = GroundednessEvaluator(model_config=model_config, credential=DefaultAzureCredential())</code></pre>
 
     <h3>Estimated cost impact</h3>
-    <p>Eval gate runs on every generated RFP (~8 sections × 5 evaluators). Routing groundedness and coherence to gpt-6-luna reduces evaluation cost by approximately <strong>95%</strong> vs. running all evaluation on gpt-6-sol.</p>
+    <p>The evaluation gate scores each generated draft once, as a whole; two of its five evaluators call a model. Routing groundedness and coherence to gpt-6-luna reduces evaluation cost by approximately <strong>95%</strong> vs. running all evaluation on gpt-6-sol.</p>
 
     <h3>Section-tiered generation</h3>
     <p>Not all 8 RFP sections require gpt-6-sol. Three boilerplate sections — <code>reporting_requirements</code>, <code>budget_requirements</code>, and <code>submission_instructions</code> — contain templated, formula-driven content (CFR citations, portal deadlines, allowable cost lists) that gpt-6-luna produces at ~20× lower cost. The remaining five sections (Background, Funding Parameters, Eligibility, Scope of Work, Evaluation Criteria) stay on gpt-6-sol where domain grounding matters.</p>
