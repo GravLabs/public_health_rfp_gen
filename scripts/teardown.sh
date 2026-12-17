@@ -9,6 +9,10 @@
 # group `azd down` deletes, so they survive it untouched.
 set -e
 
+# Safe azd env accessors — see lib-env.sh for why the obvious
+# `|| echo default` pattern breaks with azd 1.30's stdout error text.
+source "$(dirname "${BASH_SOURCE[0]}")/lib-env.sh"
+
 echo "=== Teardown: Public Health RFP POC ==="
 echo ""
 
@@ -20,21 +24,28 @@ if [ "$confirm" != "yes" ] && [ "$confirm" != "y" ]; then
 fi
 
 # Resolve environment values before tearing down
-RESOURCE_GROUP=$(azd env get-value AZURE_RESOURCE_GROUP 2>/dev/null || echo "")
-AZURE_LOCATION=$(azd env get-value AZURE_LOCATION 2>/dev/null || echo "eastus")
-ENV_NAME=$(azd env get-value AZURE_ENV_NAME 2>/dev/null || echo "")
-BOT_APP_ID=$(azd env get-value BOT_APP_ID 2>/dev/null || echo "")
-FABRIC_WORKSPACE_ID=$(azd env get-value FABRIC_WORKSPACE_ID 2>/dev/null || echo "")
+RESOURCE_GROUP=$(get_env AZURE_RESOURCE_GROUP)
+AZURE_LOCATION=$(get_env AZURE_LOCATION eastus)
+ENV_NAME=$(get_env AZURE_ENV_NAME)
+BOT_APP_ID=$(get_env BOT_APP_ID)
+FABRIC_WORKSPACE_ID=$(get_env FABRIC_WORKSPACE_ID)
 
 # Record the names of this environment's purge-able resources NOW, while the
 # resource group still exists. Steps [2/6] and [3/6] may only purge
 # soft-deleted resources whose names appear in these lists: the subscription
-# is shared, and a purge cannot be undone. If a lookup fails or returns
-# nothing, the names are unknown and the purge steps skip everything.
-OUR_COG_SERVICES=$(az cognitiveservices account list -g "$RESOURCE_GROUP" \
-  --query "[].name" -o tsv 2>/dev/null || echo "")
-OUR_APIM_NAMES=$(az apim list -g "$RESOURCE_GROUP" \
-  --query "[].name" -o tsv 2>/dev/null || echo "")
+# is shared, and a purge cannot be undone.
+# Record ONLY when the resource group is known and actually exists —
+# `az cognitiveservices account list -g ""` lists the WHOLE SUBSCRIPTION,
+# which would scope purges to other teams' resources. If the names cannot be
+# resolved, the purge steps skip everything and say so.
+OUR_COG_SERVICES=""
+OUR_APIM_NAMES=""
+if [ -n "$RESOURCE_GROUP" ] && az group exists --name "$RESOURCE_GROUP" 2>/dev/null | grep -qix "true"; then
+  OUR_COG_SERVICES=$(az cognitiveservices account list -g "$RESOURCE_GROUP" \
+    --query "[].name" -o tsv 2>/dev/null || echo "")
+  OUR_APIM_NAMES=$(az apim list -g "$RESOURCE_GROUP" \
+    --query "[].name" -o tsv 2>/dev/null || echo "")
+fi
 if [ -n "$OUR_COG_SERVICES" ]; then
   echo "      Recorded Cognitive Services for purge scoping: $(echo "$OUR_COG_SERVICES" | tr '\n' ' ')"
 fi

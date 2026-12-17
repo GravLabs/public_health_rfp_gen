@@ -16,7 +16,9 @@ warn() { printf "  ${AMBER}⚠${NC}  %s\n" "$1"; ((WARN++)) || true; }
 info() { printf "  ${DIM}·${NC}  %s\n" "$1"; }
 hdr()  { printf "\n${BOLD}${CYAN}── %s ──${NC}\n" "$1"; }
 
-get_env() { local v; v=$(azd env get-value "$1" 2>/dev/null) && echo "$v" || true; }
+# Safe azd env accessors (get_env / require_env) — see lib-env.sh for why the
+# obvious `|| echo default` pattern breaks with azd 1.30's stdout error text.
+source "$(dirname "${BASH_SOURCE[0]}")/lib-env.sh"
 
 source "$(dirname "${BASH_SOURCE[0]}")/lib-bot-identity.sh"
 
