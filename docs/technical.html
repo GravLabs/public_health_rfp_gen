@@ -789,7 +789,7 @@ flowchart TD
 <span class="kw">&lt;/llm-emit-token-metric&gt;</span>
 
 <span class="kw">&lt;set-backend-service</span> backend-id=<span class="str">"openai"</span> <span class="kw">/&gt;</span></code></pre>
-    <p>One backend (<code>openai</code>) fronts the unified AI Foundry account, which serves gpt-4o, gpt-4o-mini, and text-embedding-3-small off a single resource — there's no backend pool or priority-based routing to manage.</p>
+    <p>One backend (<code>openai</code>) fronts the unified AI Foundry account, which serves gpt-6-sol, gpt-6-luna, and text-embedding-3-small off a single resource — there's no backend pool or priority-based routing to manage.</p>
   </section>
 
   <!-- ── Model Routing ────────────────────────────────────────────────────────── -->
@@ -806,37 +806,37 @@ flowchart TD
         <tbody>
           <tr>
             <td>RFP section generation</td>
-            <td><code>gpt-4o</code> (fine-tuned)</td>
-            <td>Creative, long-form drafting; fine-tuned on historical historical RFPs for domain vocabulary and structure</td>
+            <td><code>gpt-6-sol</code> (creative) / <code>gpt-6-luna</code> (boilerplate)</td>
+            <td>Creative, long-form drafting on gpt-6-sol for domain accuracy; templated boilerplate sections on gpt-6-luna</td>
           </tr>
           <tr>
             <td>Groundedness scoring</td>
-            <td><code>gpt-4o-mini</code></td>
-            <td>Structured 1–5 Likert rubric; ~15× cheaper than GPT-4o with equivalent accuracy on classification tasks</td>
+            <td><code>gpt-6-luna</code></td>
+            <td>Structured 1–5 Likert rubric; ~20× cheaper than gpt-6-sol with equivalent accuracy on classification tasks</td>
           </tr>
           <tr>
             <td>Coherence scoring</td>
-            <td><code>gpt-4o-mini</code></td>
+            <td><code>gpt-6-luna</code></td>
             <td>Same as groundedness — deterministic rubric, not creative reasoning</td>
           </tr>
           <tr>
             <td>Parameter accuracy audit</td>
-            <td><code>gpt-4o</code></td>
+            <td><code>gpt-6-sol</code></td>
             <td>Arithmetic comparison (requested amount vs. budget ceiling, duration vs. period limits); structured JSON extraction via function calling</td>
           </tr>
           <tr>
             <td>Budget audit</td>
-            <td><code>gpt-4o</code></td>
-            <td>Multi-step budget narrative validation with server-side arithmetic verification; GPT-4o used (o3-mini not available in eastus)</td>
+            <td><code>gpt-6-sol</code></td>
+            <td>Multi-step budget narrative validation with server-side arithmetic verification</td>
           </tr>
           <tr>
             <td>Intent classification</td>
-            <td><code>gpt-4o-mini</code></td>
+            <td><code>gpt-6-luna</code></td>
             <td>Low-latency routing decision; single-label classification from a fixed taxonomy</td>
           </tr>
           <tr>
             <td>Embeddings (retrieval)</td>
-            <td><code>text-embedding-3-large</code></td>
+            <td><code>text-embedding-3-small</code></td>
             <td>1536-dim vectors; best recall on public health domain corpus in internal benchmarks</td>
           </tr>
         </tbody>
@@ -853,15 +853,15 @@ flowchart TD
     <pre><code><span class="comment"># src/evaluation/evaluators/groundedness.py</span>
 model_config = AzureOpenAIModelConfiguration(
     azure_endpoint=os.getenv(<span class="str">"AZURE_OPENAI_ENDPOINT"</span>),   <span class="comment"># the APIM gateway URL</span>
-    azure_deployment=os.getenv(<span class="str">"AZURE_OPENAI_MINI_DEPLOYMENT"</span>, <span class="str">"gpt-4o-mini"</span>),
+    azure_deployment=os.getenv(<span class="str">"AZURE_OPENAI_MINI_DEPLOYMENT"</span>, <span class="str">"gpt-6-luna"</span>),
 )
 evaluator = GroundednessEvaluator(model_config=model_config, credential=DefaultAzureCredential())</code></pre>
 
     <h3>Estimated cost impact</h3>
-    <p>Eval gate runs on every generated RFP (~8 sections × 5 evaluators). Routing groundedness and coherence to gpt-4o-mini reduces evaluation cost by approximately <strong>93%</strong> vs. running all evaluation on GPT-4o, with no measurable change in gate accuracy on the evaluation corpus.</p>
+    <p>Eval gate runs on every generated RFP (~8 sections × 5 evaluators). Routing groundedness and coherence to gpt-6-luna reduces evaluation cost by approximately <strong>95%</strong> vs. running all evaluation on gpt-6-sol, with no measurable change in gate accuracy on the evaluation corpus.</p>
 
     <h3>Section-tiered generation</h3>
-    <p>Not all 8 RFP sections require the fine-tuned GPT-4o. Three boilerplate sections — <code>reporting_requirements</code>, <code>budget_requirements</code>, and <code>submission_instructions</code> — contain templated, formula-driven content (CFR citations, portal deadlines, allowable cost lists) that gpt-4o-mini produces equivalently at ~15× lower cost. The remaining five sections (Background, Funding Parameters, Eligibility, Scope of Work, Evaluation Criteria) stay on the fine-tuned model where domain grounding matters.</p>
+    <p>Not all 8 RFP sections require gpt-6-sol. Three boilerplate sections — <code>reporting_requirements</code>, <code>budget_requirements</code>, and <code>submission_instructions</code> — contain templated, formula-driven content (CFR citations, portal deadlines, allowable cost lists) that gpt-6-luna produces equivalently at ~20× lower cost. The remaining five sections (Background, Funding Parameters, Eligibility, Scope of Work, Evaluation Criteria) stay on gpt-6-sol where domain grounding matters.</p>
     <p>The orchestrator registers both services in the Semantic Kernel and selects by section key:</p>
     <pre><code><span class="comment">// RfpOrchestrationService.cs</span>
 <span class="kw">private static readonly</span> HashSet&lt;<span class="kw">string</span>&gt; MiniSections =
@@ -960,7 +960,7 @@ flowchart TD
   <!-- ── Prompt Flow ─────────────────────────────────────────────────────────── -->
   <section id="promptflow">
     <h2>Prompt Flow DAG</h2>
-    <p>Managed Prompt Flow endpoint in AI Foundry. Four nodes run sequentially; the flow is called by the RFP Generation agent as a tool.</p>
+    <p>Prompt Flow DAG defined in the repo. Four nodes run sequentially; the flow is written to be called by the RFP Generation agent as a tool. The provisioning scripts do not deploy it as a managed endpoint.</p>
 
     <div class="diagram">
       <pre class="mermaid">
@@ -969,13 +969,13 @@ flowchart TD
       </pre>
     </div>
 
-    <p>Key file: <code>src/promptflow/flow.dag.yaml</code> — defines node types, LLM connection names, and tool references. Deployed as a managed endpoint via <code>azd up</code> post-provision hook.</p>
+    <p>Key file: <code>src/promptflow/flow.dag.yaml</code> — defines node types, LLM connection names, and tool references. Not deployed by the provisioning scripts; it lives in the repo as the flow definition.</p>
   </section>
 
   <!-- ── Evaluation Gate ─────────────────────────────────────────────────────── -->
   <section id="evaluation">
     <h2>Evaluation Gate — 5 Dimensions</h2>
-    <p>All five evaluators run independently via direct <code>httpx</code> calls to the Azure OpenAI chat completions endpoint. A draft must pass all five to proceed. Individual failures return dimension-level failure reasons. The <code>azure-ai-evaluation</code> SDK was removed — it pulled in <code>aiohttp</code>, which crashed the FastAPI async event loop in Container Apps.</p>
+    <p>Two evaluators are AI-assisted via the <code>azure-ai-evaluation</code> SDK (<code>GroundednessEvaluator</code>, <code>CoherenceEvaluator</code>), judged by the <code>AZURE_OPENAI_MINI_DEPLOYMENT</code> deployment (default <code>gpt-6-luna</code>); three are rule-based. A draft must pass all five to proceed. Individual failures return dimension-level failure reasons.</p>
 
     <div class="table-wrap">
       <table>
@@ -985,13 +985,13 @@ flowchart TD
         <tbody>
           <tr>
             <td><strong>Groundedness</strong></td>
-            <td>AI-assisted (GPT-4o judge)</td>
+            <td>AI-assisted (azure-ai-evaluation, gpt-6-luna judge)</td>
             <td class="right">≥ 0.80</td>
             <td>All factual claims traceable to retrieved corpus chunks</td>
           </tr>
           <tr>
             <td><strong>Completeness</strong></td>
-            <td>AI-assisted (GPT-4o judge)</td>
+            <td>Rule-based (section presence + word minimums)</td>
             <td class="right">≥ 0.80</td>
             <td>All 8 required sections present and substantive</td>
           </tr>
@@ -1009,7 +1009,7 @@ flowchart TD
           </tr>
           <tr>
             <td><strong>Coherence</strong></td>
-            <td>AI-assisted (GPT-4o judge)</td>
+            <td>AI-assisted (azure-ai-evaluation, gpt-6-luna judge)</td>
             <td class="right">≥ 0.75</td>
             <td>Logical flow, consistent terminology, no internal contradictions</td>
           </tr>
@@ -1017,25 +1017,26 @@ flowchart TD
       </table>
     </div>
 
-    <h3>Evaluator pattern (direct httpx)</h3>
+    <h3>Evaluator pattern (azure-ai-evaluation SDK)</h3>
     <pre><code><span class="comment"># src/evaluation/evaluators/groundedness.py</span>
-<span class="kw">async def</span> evaluate(self, query: str, response: str, context: str) -> EvalResult:
-    payload = {
-        <span class="str">"model"</span>: os.getenv(<span class="str">"AZURE_OPENAI_MINI_DEPLOYMENT"</span>, <span class="str">"gpt-4o-mini"</span>),
-        <span class="str">"messages"</span>: [
-            {<span class="str">"role"</span>: <span class="str">"system"</span>, <span class="str">"content"</span>: GROUNDEDNESS_SYSTEM_PROMPT},
-            {<span class="str">"role"</span>: <span class="str">"user"</span>, <span class="str">"content"</span>: f<span class="str">"Context:\n{context}\n\nDraft:\n{response}"</span>},
-        ],
-        <span class="str">"response_format"</span>: {<span class="str">"type"</span>: <span class="str">"json_object"</span>},
-    }
-    <span class="kw">async with</span> httpx.AsyncClient() <span class="kw">as</span> client:
-        resp = <span class="kw">await</span> client.post(
-            f<span class="str">"{OPENAI_ENDPOINT}/openai/deployments/{MINI_DEPLOYMENT}/chat/completions?api-version=2024-08-01-preview"</span>,
-            json=payload, headers={<span class="str">"Authorization"</span>: f<span class="str">"Bearer {token}"</span>},
-        )
-    result = resp.json()[<span class="str">"choices"</span>][0][<span class="str">"message"</span>][<span class="str">"content"</span>]
-    score = json.loads(result)[<span class="str">"score"</span>]  <span class="comment"># 0.0–1.0 from rubric prompt</span>
-    <span class="kw">return</span> EvalResult(score=score, passed=score >= self.threshold, reason=...)</code></pre>
+<span class="kw">from</span> azure.ai.evaluation <span class="kw">import</span> AzureOpenAIModelConfiguration, GroundednessEvaluator
+
+_model_config = AzureOpenAIModelConfiguration(
+    azure_endpoint=os.getenv(<span class="str">"AZURE_OPENAI_ENDPOINT"</span>, <span class="str">""</span>),
+    azure_deployment=os.getenv(<span class="str">"AZURE_OPENAI_MINI_DEPLOYMENT"</span>, <span class="str">"gpt-6-luna"</span>),
+)
+<span class="comment"># is_reasoning_model=True: without it the SDK sends the legacy</span>
+<span class="comment"># chat-completions shape the gpt-6 deployments reject with a 400.</span>
+_evaluator = GroundednessEvaluator(
+    model_config=_model_config,
+    credential=DefaultAzureCredential(),
+    is_reasoning_model=True,
+)
+
+result = _evaluator(query=<span class="str">"Generate a federal public health cooperative agreement RFP..."</span>,
+                    response=generated_text,
+                    context=params_summary)
+score = (float(result.get(<span class="str">"groundedness"</span>, 3.0)) - 1.0) / 4.0  <span class="comment"># Likert 1–5 → 0–1</span></code></pre>
 
     <p>Key files: <code>src/evaluation/gate.py</code>, <code>src/evaluation/evaluators/groundedness.py</code>, <code>src/evaluation/evaluators/completeness.py</code>, <code>src/evaluation/evaluators/parameter_accuracy.py</code>, <code>src/evaluation/evaluators/compliance.py</code>, <code>src/evaluation/evaluators/coherence.py</code>.</p>
   </section>
@@ -1052,7 +1053,7 @@ flowchart TD
   <!-- ── AI Search ───────────────────────────────────────────────────────────── -->
   <section id="search">
     <h2>AI Search Index</h2>
-    <p>Index name: <code>pubhealth-rfp-index</code>. HNSW vector fields on <code>content_vector</code> (text-embedding-3-large, 3072 dims) + keyword BM25 on <code>content</code>. Semantic ranker config: <code>pubhealth-rfp-semantic</code>.</p>
+    <p>Index name: <code>pubhealth-rfp-index</code>. HNSW vector fields on <code>content_vector</code> (text-embedding-3-small, 1536 dims) + keyword BM25 on <code>content</code>. Semantic ranker config: <code>pubhealth-rfp-semantic</code>.</p>
 
     <h3>Index schema (key fields)</h3>
     <div class="table-wrap">
@@ -1108,7 +1109,7 @@ flowchart TD
     <p>Draft upload is user-gated. When the evaluation gate passes, the draft is stored in an in-memory cache (<code>_draft_cache[draft_id]</code> on the FastAPI process) and an <strong>Approve &amp; Save to SharePoint</strong> button appears in the Teams Adaptive Card. The user clicks it → the bot calls <code>POST /export/{draft_id}</code> → <code>upload_draft_docx()</code> runs → the link is returned to the chat. If the container restarts between generation and approval, the cache is lost and the user sees a 404 (acceptable for a POC; a Redis or Cosmos cache would fix this for production).</p>
 
     <h3>Markdown-to-Word conversion</h3>
-    <p>GPT-4o section output is Markdown. <code>sharepoint_client.py</code> converts it to native Word formatting before upload, so program officers see styled output in Office Online rather than raw syntax. Handled by <code>_render_section()</code> which calls:</p>
+    <p>Section output is Markdown. <code>sharepoint_client.py</code> converts it to native Word formatting before upload, so program officers see styled output in Office Online rather than raw syntax. Handled by <code>_render_section()</code> which calls:</p>
     <ul style="margin: 0.5rem 0 0.75rem 1.5rem; color: var(--text-2);">
       <li><code>_add_md_block(doc, line)</code> — <code>## Heading</code> → Word Heading style, <code>- bullet</code> → List Bullet, numbered lists, horizontal rules</li>
       <li><code>_add_inline_md(paragraph, text)</code> — <code>**bold**</code> and <code>*italic*</code> → runs with bold/italic formatting</li>
@@ -1212,13 +1213,13 @@ flowchart TD
         </tbody>
       </table>
     </div>
-    <p>Both apps share the same user-assigned managed identity. Scale-to-zero enabled — idle cost is $0 during off-hours. Ingress is external (HTTPS) for the API app; orchestrator is internal-only.</p>
+    <p>Both apps share the same user-assigned managed identity. Both run at a minimum of one replica (<code>minReplicas: 1</code>) — there is no scale-to-zero, so idle cost is never $0. Ingress is external (HTTPS) for the API app; orchestrator is internal-only.</p>
   </section>
 
   <!-- ── Bicep Modules ───────────────────────────────────────────────────────── -->
   <section id="bicep">
     <h2>Bicep Module Inventory</h2>
-    <p>Subscription-scope <code>infra/main.bicep</code> orchestrates 11 resource-group–scope modules. Provision with <code>azd up</code>.</p>
+    <p>Subscription-scope <code>infra/main.bicep</code> orchestrates 12 resource-group–scope modules. Provision with <code>azd up</code>.</p>
 
     <div class="table-wrap">
       <table>
@@ -1227,12 +1228,13 @@ flowchart TD
         </thead>
         <tbody>
           <tr><td class="mono-cell">identity.bicep</td><td>User-Assigned Managed Identity + role assignments</td><td>—</td></tr>
+          <tr><td class="mono-cell">cost-management-role.bicep</td><td>Cost Management Reader role assignment (RG-scoped; lets the API query actual/forecasted spend)</td><td>—</td></tr>
           <tr><td class="mono-cell">storage.bicep</td><td>Storage Account</td><td>Standard_LRS</td></tr>
           <tr><td class="mono-cell">ai-search.bicep</td><td>Azure AI Search</td><td>S1 (POC: Basic)</td></tr>
           <tr><td class="mono-cell">monitoring.bicep</td><td>Log Analytics Workspace + Application Insights</td><td>PerGB2018</td></tr>
           <tr><td class="mono-cell">keyvault.bicep</td><td>Key Vault (general secret storage; not used for APIM — the gateway takes no subscription keys)</td><td>Standard</td></tr>
           <tr><td class="mono-cell">doc-intelligence.bicep</td><td>Azure Document Intelligence (PDF parsing)</td><td>S0</td></tr>
-          <tr><td class="mono-cell">foundry.bicep</td><td>Unified AI Foundry resource (<code>kind: AIServices</code>) + Project — GPT-4o/GPT-4o-mini/text-embedding-3-small deployments, Content Safety, AI Search connection. Replaces the old <code>openai.bicep</code> + <code>ai-foundry.bicep</code> (legacy ML Workspace Hub + Project) split.</td><td>S0</td></tr>
+          <tr><td class="mono-cell">foundry.bicep</td><td>Unified AI Foundry resource (<code>kind: AIServices</code>) + Project — gpt-6-sol/gpt-6-luna/text-embedding-3-small deployments, Content Safety, AI Search connection. Replaces the old <code>openai.bicep</code> + <code>ai-foundry.bicep</code> (legacy ML Workspace Hub + Project) split.</td><td>S0</td></tr>
           <tr><td class="mono-cell">container-apps.bicep</td><td>Container Apps Environment + 2 apps</td><td>Consumption</td></tr>
           <tr><td class="mono-cell">budget.bicep</td><td>Azure Budget + alert action group</td><td>—</td></tr>
           <tr><td class="mono-cell">apim.bicep</td><td>API Management + AI Gateway policies (JWT validation, token budget, token metrics)</td><td>StandardV2</td></tr>
@@ -1343,16 +1345,16 @@ flowchart TD
     </div>
 
     <div class="callout info">
-      <strong>Why the POC total jumped from the old ~$215–320 estimate:</strong> the old figure predates both the Foundry unified-resource migration and the APIM Standard v2 upgrade (needed for JWT validation and token-limit/metric policies, unavailable on Consumption). APIM alone is now the largest line item in the POC column. Actual Foundry Models spend stayed low because POC-phase usage is intermittent testing, not the 50-RFP/mo production volume the Prod column assumes.
+      <strong>Why the POC total jumped from the old ~$215–320 estimate:</strong> the old figure predates both the Foundry unified-resource migration and the APIM Standard v2 upgrade (the POC uses Standard v2 for JWT validation and token-limit/metric policies). APIM alone is now the largest line item in the POC column. Actual Foundry Models spend stayed low because POC-phase usage is intermittent testing, not the 50-RFP/mo production volume the Prod column assumes.
     </div>
     <div class="callout amber">
       <strong>Fabric F2 is the dominant remaining production cost.</strong> Deferring Fabric and using Azure Synapse Analytics serverless (~$5/TB queried) or Power BI PPU ($20/user/mo) saves $400–530/month. Recommended until generation volume justifies dedicated capacity.
     </div>
     <div class="callout info">
-      <strong>PTU breakeven:</strong> At ~300K tokens/day GPT-4o generation, a PTU reservation becomes cheaper than pay-as-you-go. Below that threshold, pay-as-you-go is lower cost.
+      <strong>PTU breakeven:</strong> At ~300K tokens/day gpt-6-sol generation, a PTU reservation becomes cheaper than pay-as-you-go. Below that threshold, pay-as-you-go is lower cost.
     </div>
     <div class="callout info">
-      <strong>Budget ceiling:</strong> <code>MONTHLY_BUDGET_USD</code> is set to $2,500 (<code>infra/main.bicep</code>, <code>budget.bicep</code>) — headroom over the measured ~$780–800/mo POC run rate to absorb heavier testing or a partial rollout without re-tuning the alert.
+      <strong>Budget ceiling:</strong> <code>MONTHLY_BUDGET_USD</code> sets the budget alert (<code>infra/main.bicep</code>, <code>budget.bicep</code>) and defaults to $2,500 when unset — headroom over the measured ~$780–800/mo POC run rate to absorb heavier testing or a partial rollout without re-tuning the alert.
     </div>
   </section>
 
