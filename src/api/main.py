@@ -585,26 +585,31 @@ async def reject_draft(draft_id: str, body: RejectDraftRequest = RejectDraftRequ
     )
 
 
-async def _reevaluate_and_persist_edit(draft_id: str, cached: dict) -> EvaluationResult:
+async def _reevaluate_and_persist_edit(draft_id: str, cached: dict,
+                                       candidate_sections: dict[str, str]) -> EvaluationResult:
     """Shared tail for both /edit (user-typed replacement text) and /edit/ai
-    (LLM-rewritten from an instruction) — cached["sections"] must already
-    reflect the change. Re-runs the gate, resets status to PENDING (an edit
-    un-decides the draft, including one already approved — this does not
-    re-export or retract an earlier SharePoint copy), and archives the new
-    version to Fabric OneLake unconditionally, regardless of the original
-    request's write_to_fabric flag (SharePoint stays approve-only, see /export)."""
+    (LLM-rewritten from an instruction). The candidate sections are checked
+    for content safety BEFORE the cache is touched: a 422-rejected edit must
+    leave the cached draft exactly as it was, or /export would still serve
+    the flagged text. On success, applies the candidate to the cache, re-runs
+    the gate, resets status to PENDING (an edit un-decides the draft,
+    including one already approved — this does not re-export or retract an
+    earlier SharePoint copy), and archives the new version to Fabric OneLake
+    unconditionally, regardless of the original request's write_to_fabric flag
+    (SharePoint stays approve-only, see /export)."""
     draft = RfpDraft(
         draft_id=draft_id,
         rfp_id=cached["rfp_id"],
         program_area=cached["program_area"],
         federal_sponsor=cached["federal_sponsor"],
         generated_at=cached["generated_at"],
-        sections=cached["sections"],
+        sections=candidate_sections,
         token_usage=cached["token_usage"],
     )
-    await _check_content_safety(cached["sections"])
+    await _check_content_safety(candidate_sections)
     evaluation = await _run_evaluation(draft, cached["request"])
 
+    cached["sections"].update(candidate_sections)
     cached["gate_decision"] = evaluation.gate_decision
     cached["status"] = DraftStatus.PENDING
     global _last_draft_id
@@ -643,8 +648,8 @@ async def edit_draft(draft_id: str, body: EditDraftRequest) -> EvaluationResult:
     if not cached:
         raise HTTPException(status_code=404, detail="Draft not found")
 
-    cached["sections"].update(body.sections)
-    return await _reevaluate_and_persist_edit(draft_id, cached)
+    candidate_sections = {**cached["sections"], **body.sections}
+    return await _reevaluate_and_persist_edit(draft_id, cached, candidate_sections)
 
 
 @app.post("/drafts/{draft_id}/edit/ai", response_model=EvaluationResult,
@@ -676,8 +681,8 @@ async def edit_draft_ai(draft_id: str, body: AiEditDraftRequest) -> EvaluationRe
     ], max_tokens=1500, json_mode=True)
     new_text = json.loads(content)["new_text"]
 
-    cached["sections"][body.section_key] = new_text
-    return await _reevaluate_and_persist_edit(draft_id, cached)
+    candidate_sections = {**cached["sections"], body.section_key: new_text}
+    return await _reevaluate_and_persist_edit(draft_id, cached, candidate_sections)
 
 
 @app.get("/sharepoint/corpus", summary="List SharePoint corpus files")
