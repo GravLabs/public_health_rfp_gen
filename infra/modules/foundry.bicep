@@ -12,8 +12,8 @@ param name string
 param location string
 param tags object = {}
 param identityPrincipalId string
-param gptModelName string = 'gpt-4o'
-param gptModelVersion string = '2024-11-20'
+param gptModelName string = 'gpt-6-sol'
+param gptModelVersion string = '2026-09-22'
 param embeddingModelName string = 'text-embedding-3-small'
 param searchEndpoint string = ''
 
@@ -81,11 +81,11 @@ resource gptDeployment 'Microsoft.CognitiveServices/accounts/deployments@2024-10
   }
 }
 
-// Deployment named 'gpt-4o-mini' but backed by gpt-4.1-mini — gpt-4o-mini 2024-07-18
-// is in Deprecating state and blocked for new deployments in eastus as of 2026-08.
+// The mini deployment — name matches the model (gpt-6-luna), per the owner's
+// 2026-12 model migration; the old deployment-name/model-name split is gone.
 resource miniDeployment 'Microsoft.CognitiveServices/accounts/deployments@2024-10-01' = {
   parent: account
-  name: 'gpt-4o-mini'
+  name: 'gpt-6-luna'
   dependsOn: [gptDeployment]
   sku: {
     name: 'GlobalStandard'
@@ -94,8 +94,8 @@ resource miniDeployment 'Microsoft.CognitiveServices/accounts/deployments@2024-1
   properties: {
     model: {
       format: 'OpenAI'
-      name: 'gpt-4.1-mini'
-      version: '2025-04-14'
+      name: 'gpt-6-luna'
+      version: '2026-09-22'
     }
   }
 }

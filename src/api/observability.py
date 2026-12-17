@@ -18,8 +18,10 @@ from opentelemetry.trace import Span, Status, StatusCode
 log = logging.getLogger(__name__)
 tracer = trace.get_tracer("pubhealth.rfp.api")
 
-COST_PER_1K_PROMPT = float(os.getenv("GPT4O_PROMPT_COST_PER_1K", "0.0025"))   # $2.50/1M input
-COST_PER_1K_COMPLETION = float(os.getenv("GPT4O_COMPLETION_COST_PER_1K", "0.010"))  # $10/1M output
+# Model-neutral names (the env vars come from main.bicep's apiEnvVars): the
+# rate belongs to whichever chat model is deployed, not to a model name.
+COST_PER_1K_PROMPT = float(os.getenv("LLM_PROMPT_COST_PER_1K", "0.002"))   # $2.00/1M input
+COST_PER_1K_COMPLETION = float(os.getenv("LLM_COMPLETION_COST_PER_1K", "0.010"))  # $10/1M output
 
 
 def setup_observability(app, connection_string: Optional[str] = None) -> None:

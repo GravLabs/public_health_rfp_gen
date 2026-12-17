@@ -22,9 +22,10 @@ BUDGET_LIMIT_USD = float(os.getenv("MONTHLY_BUDGET_USD", "2500"))
 WARN_THRESHOLD = float(os.getenv("BUDGET_WARN_THRESHOLD", "0.80"))     # 80%
 CRITICAL_THRESHOLD = float(os.getenv("BUDGET_CRITICAL_THRESHOLD", "0.95"))  # 95%
 
-# GPT-4o 2024-08-06 pricing (USD per 1K tokens)
-GPT4O_PROMPT_RATE = 0.0025
-GPT4O_COMPLETION_RATE = 0.010
+# LLM pricing (USD per 1K tokens) — gpt-6-sol as of the 2026-12 model
+# migration. Model-neutral names so the next model swap doesn't rename them.
+LLM_PROMPT_RATE = 0.002
+LLM_COMPLETION_RATE = 0.010
 # text-embedding-3-small is the model actually deployed (foundry.bicep) --
 # was previously mislabeled/priced as text-embedding-3-large ($0.00013/1K).
 EMBEDDING_RATE = 0.00002  # text-embedding-3-small per 1K tokens
@@ -57,8 +58,8 @@ class SessionCostTracker:
     def record_generation(self, prompt_tokens: int, completion_tokens: int) -> float:
         """Record token usage and return incremental cost."""
         cost = (
-            (prompt_tokens / 1000) * GPT4O_PROMPT_RATE
-            + (completion_tokens / 1000) * GPT4O_COMPLETION_RATE
+            (prompt_tokens / 1000) * LLM_PROMPT_RATE
+            + (completion_tokens / 1000) * LLM_COMPLETION_RATE
         )
         self.prompt_tokens += prompt_tokens
         self.completion_tokens += completion_tokens
@@ -168,7 +169,7 @@ class BudgetMonitor:
     @staticmethod
     def estimate_request_cost(prompt_tokens: int, completion_tokens: int) -> dict:
         """Estimate cost for a single generation request without hitting Azure."""
-        cost = (prompt_tokens / 1000) * GPT4O_PROMPT_RATE + (completion_tokens / 1000) * GPT4O_COMPLETION_RATE
+        cost = (prompt_tokens / 1000) * LLM_PROMPT_RATE + (completion_tokens / 1000) * LLM_COMPLETION_RATE
         remaining_budget = BUDGET_LIMIT_USD - session_tracker.total_cost_usd
         requests_remaining = int(remaining_budget / cost) if cost > 0 else 0
         return {

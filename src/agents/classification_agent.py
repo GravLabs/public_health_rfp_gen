@@ -57,6 +57,6 @@ class ClassificationAgent(BaseAgent):
         super().__init__(AgentConfig(
             name="classification",
             instructions=_INSTRUCTIONS,
-            model="gpt-4o",
+            model="gpt-6-sol",
             tools=_TOOLS,
         ))

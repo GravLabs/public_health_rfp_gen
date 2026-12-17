@@ -107,7 +107,7 @@ else
 
   if [ -n "$OAI_ENDPOINT" ]; then
     OAI_RES=$(echo "$OAI_ENDPOINT" | sed 's|https://||' | cut -d'.' -f1)
-    for dep in gpt-4o gpt-4o-mini text-embedding-3-small; do
+    for dep in gpt-6-sol gpt-6-luna text-embedding-3-small; do
       state=$(az cognitiveservices account deployment show \
         --name "$OAI_RES" --resource-group "$RG" --deployment-name "$dep" \
         --query "properties.provisioningState" -o tsv 2>/dev/null || true)

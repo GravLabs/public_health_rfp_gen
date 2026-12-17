@@ -8,8 +8,8 @@ param location string = 'eastus'
 
 param apimPublisherEmail string = 'admin@example.com'
 param ownerEmail string = 'owner@example.com'
-param openAiModelName string = 'gpt-4o'
-param openAiModelVersion string = '2024-08-06'
+param openAiModelName string = 'gpt-6-sol'
+param openAiModelVersion string = '2026-09-22'
 param embeddingModelName string = 'text-embedding-3-small'
 param searchSkuName string = 'basic'
 param budgetAmountUsd int = 2500
@@ -153,7 +153,7 @@ module containerApps 'modules/container-apps.bicep' = {
       { name: 'AZURE_OPENAI_ENDPOINT', value: apim.outputs.gatewayUrl }
       { name: 'AZURE_APIM_GATEWAY_URL', value: apim.outputs.gatewayUrl }
       { name: 'AZURE_OPENAI_GPT_DEPLOYMENT', value: openAiModelName }
-      { name: 'AZURE_OPENAI_MINI_DEPLOYMENT', value: 'gpt-4o-mini' }
+      { name: 'AZURE_OPENAI_MINI_DEPLOYMENT', value: 'gpt-6-luna' }
       { name: 'AZURE_SEARCH_ENDPOINT', value: search.outputs.endpoint }
       { name: 'AZURE_SEARCH_INDEX', value: 'pubhealth-rfp-index' }
       { name: 'APPLICATIONINSIGHTS_CONNECTION_STRING', value: monitoring.outputs.appInsightsConnectionString }
@@ -171,8 +171,7 @@ module containerApps 'modules/container-apps.bicep' = {
       { name: 'AZURE_RESOURCE_GROUP', value: rg.name }
       { name: 'AZURE_OPENAI_ENDPOINT', value: apim.outputs.gatewayUrl }
       { name: 'AZURE_OPENAI_GPT_DEPLOYMENT', value: openAiModelName }
-      { name: 'AZURE_OPENAI_MINI_DEPLOYMENT', value: 'gpt-4o-mini' }
-      { name: 'AZURE_OPENAI_O3_DEPLOYMENT', value: 'gpt-4o' }
+      { name: 'AZURE_OPENAI_MINI_DEPLOYMENT', value: 'gpt-6-luna' }
       { name: 'AZURE_OPENAI_EMBEDDING_DEPLOYMENT', value: embeddingModelName }
       { name: 'AZURE_SEARCH_ENDPOINT', value: search.outputs.endpoint }
       { name: 'AZURE_SEARCH_INDEX', value: 'pubhealth-rfp-index' }
@@ -190,8 +189,8 @@ module containerApps 'modules/container-apps.bicep' = {
       { name: 'MONTHLY_BUDGET_USD', value: string(budgetAmountUsd) }
       { name: 'BUDGET_WARN_THRESHOLD', value: '0.80' }
       { name: 'BUDGET_CRITICAL_THRESHOLD', value: '0.95' }
-      { name: 'GPT4O_PROMPT_COST_PER_1K', value: '0.0025' }
-      { name: 'GPT4O_COMPLETION_COST_PER_1K', value: '0.010' }
+      { name: 'LLM_PROMPT_COST_PER_1K', value: '0.002' }
+      { name: 'LLM_COMPLETION_COST_PER_1K', value: '0.010' }
     ]
   }
 }

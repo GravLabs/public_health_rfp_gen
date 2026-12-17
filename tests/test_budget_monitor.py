@@ -27,7 +27,7 @@ def test_session_tracker_accumulates_correctly():
     assert tracker.prompt_tokens == 1500
     assert tracker.completion_tokens == 300
     assert tracker.request_count == 2
-    expected_cost = (1.5 * bm.GPT4O_PROMPT_RATE) + (0.3 * bm.GPT4O_COMPLETION_RATE)
+    expected_cost = (1.5 * bm.LLM_PROMPT_RATE) + (0.3 * bm.LLM_COMPLETION_RATE)
     assert abs(tracker.total_cost_usd - expected_cost) < 1e-9
 
 

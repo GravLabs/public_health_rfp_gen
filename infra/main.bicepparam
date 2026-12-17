@@ -10,8 +10,8 @@ param ownerEmail = readEnvironmentVariable('OWNER_EMAIL', 'owner@example.com')
 param botAppId = readEnvironmentVariable('BOT_APP_ID', '')
 
 // Model configuration
-param openAiModelName = 'gpt-4o'
-param openAiModelVersion = '2024-11-20'
+param openAiModelName = 'gpt-6-sol'
+param openAiModelVersion = '2026-09-22'
 param embeddingModelName = 'text-embedding-3-small'
 
 // Cost controls
