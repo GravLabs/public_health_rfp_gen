@@ -8,8 +8,11 @@
 set -e
 
 source "$(dirname "${BASH_SOURCE[0]}")/lib-bot-identity.sh"
+# Safe azd env accessors — see lib-env.sh for why the obvious
+# `|| echo default` pattern breaks with azd 1.30's stdout error text.
+source "$(dirname "${BASH_SOURCE[0]}")/lib-env.sh"
 
-BOT_APP_ID_CHECK=$(azd env get-value BOT_APP_ID 2>/dev/null || echo "")
+BOT_APP_ID_CHECK=$(get_env BOT_APP_ID)
 
 if [ -z "$BOT_APP_ID_CHECK" ]; then
   # First-ever run, or Phase 2 of install.sh hasn't created one yet — nothing
