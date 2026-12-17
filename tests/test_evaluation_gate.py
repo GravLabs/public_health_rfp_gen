@@ -227,3 +227,36 @@ def test_groundedness_scores_the_full_text(monkeypatch):
     monkeypatch.setattr(groundedness, "_evaluator", recorder)
     assert groundedness.score_groundedness(LONG_DRAFT, {"program_area": "PREP"}) == 1.0
     assert recorder.kwargs["response"] == LONG_DRAFT
+
+
+# ── The evaluators are built with is_reasoning_model=True ────────────────────
+# The gpt-6 deployments reject the legacy chat-completions shape with a 400;
+# the SDK only sends the compatible shape when the evaluator is constructed
+# with is_reasoning_model=True (confirmed against the real deployments,
+# 2026-12). These tests re-import each evaluator module with the SDK classes
+# patched and assert the constructor kwargs — the full-text (>3,000 chars)
+# coverage above is the other half of the same migration.
+
+def _reload_evaluator_with_patched_sdk(module_name, sdk_class_name):
+    import importlib
+    from unittest.mock import patch
+    module = importlib.import_module(module_name)
+    with patch(f"azure.ai.evaluation.{sdk_class_name}") as mock_cls, \
+         patch("azure.ai.evaluation.AzureOpenAIModelConfiguration"), \
+         patch("azure.identity.DefaultAzureCredential"):
+        importlib.reload(module)
+    return mock_cls
+
+
+def test_coherence_evaluator_built_with_is_reasoning_model():
+    mock_cls = _reload_evaluator_with_patched_sdk(
+        "evaluators.coherence", "CoherenceEvaluator")
+    assert mock_cls.call_count == 1
+    assert mock_cls.call_args.kwargs.get("is_reasoning_model") is True
+
+
+def test_groundedness_evaluator_built_with_is_reasoning_model():
+    mock_cls = _reload_evaluator_with_patched_sdk(
+        "evaluators.groundedness", "GroundednessEvaluator")
+    assert mock_cls.call_count == 1
+    assert mock_cls.call_args.kwargs.get("is_reasoning_model") is True
