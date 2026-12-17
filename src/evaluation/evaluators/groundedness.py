@@ -33,7 +33,7 @@ def score_groundedness(generated_text: str, input_spec: dict) -> float:
     )
     result = _evaluator(
         query="Generate a federal public health cooperative agreement RFP consistent with these parameters.",
-        response=generated_text[:3000],
+        response=generated_text,
         context=f"Program parameters: {params_summary}",
     )
     raw = result.get("groundedness", 3.0)

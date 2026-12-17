@@ -25,7 +25,7 @@ def score_coherence(generated_text: str) -> float:
     """Likert 1-5 coherence from the SDK evaluator, normalized to 0-1."""
     result = _evaluator(
         query="Generate a federal public health cooperative agreement RFP.",
-        response=generated_text[:3000],
+        response=generated_text,
     )
     raw = result.get("coherence", 3.0)
     return (float(raw) - 1.0) / 4.0
