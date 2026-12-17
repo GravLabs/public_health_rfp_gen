@@ -128,10 +128,10 @@ cd tests && pip install -r requirements-test.txt && pytest -v
 | Variable | Value / Source | Used by |
 |---|---|---|
 | `AZURE_SUBSCRIPTION_ID` | Selected subscription ID | azd provision target |
-| `AZURE_OPENAI_ENDPOINT` | AI Gateway URL (APIM) in front of the Foundry account | API, orchestrator, evaluation, local ingestion |
+| `AZURE_OPENAI_ENDPOINT` | Foundry account endpoint (cog-pubhealth-foundry-*) in azd output, .env and local runs; the APIM gateway URL inside the containers | API, orchestrator, evaluation (containers); local ingestion (.env) |
 | `AZURE_APIM_GATEWAY_URL` | API Management gateway URL | API, orchestrator |
 | `AZURE_OPENAI_GPT_DEPLOYMENT` | `gpt-6-sol` | API, orchestrator |
-| `AZURE_OPENAI_MINI_DEPLOYMENT` | `gpt-6-luna` | Evaluators, classification |
+| `AZURE_OPENAI_MINI_DEPLOYMENT` | `gpt-6-luna` | Evaluators, orchestrator boilerplate sections |
 | `AZURE_OPENAI_EMBEDDING_DEPLOYMENT` | `text-embedding-3-small` | Ingestion |
 | `AZURE_SEARCH_ENDPOINT` | AI Search resource | Ingestion, orchestrator |
 | `AZURE_STORAGE_ACCOUNT` | Storage account name | Post-provision, ingestion |
