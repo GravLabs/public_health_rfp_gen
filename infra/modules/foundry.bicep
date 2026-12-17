@@ -38,6 +38,9 @@ resource account 'Microsoft.CognitiveServices/accounts@2025-06-01' = {
 resource project 'Microsoft.CognitiveServices/accounts/projects@2025-04-01-preview' = {
   parent: account
   name: '${name}-project'
+  // The account accepts one write at a time. Without this order the project races
+  // the model deployments and a first `azd up` can fail with RequestConflict.
+  dependsOn: [embeddingDeployment]
   location: location
   tags: tags
   identity: {
@@ -57,6 +60,7 @@ resource project 'Microsoft.CognitiveServices/accounts/projects@2025-04-01-previ
 resource searchConnection 'Microsoft.CognitiveServices/accounts/connections@2025-06-01' = if (!empty(searchEndpoint)) {
   parent: account
   name: 'search-connection'
+  dependsOn: [project]
   properties: {
     category: 'CognitiveSearch'
     target: searchEndpoint
