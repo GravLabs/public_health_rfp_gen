@@ -43,6 +43,9 @@ class ContentSafetyClient:
     separate resource needed.
     """
 
+    # The text:analyze API caps a single request at 10,000 characters.
+    MAX_CHARS_PER_REQUEST = 10_000
+
     def __init__(self, credential: Optional[DefaultAzureCredential] = None):
         self._credential = credential or DefaultAzureCredential()
         self._endpoint = CONTENT_SAFETY_ENDPOINT
@@ -51,6 +54,13 @@ class ContentSafetyClient:
         """
         Check text for harmful content categories.
         Returns (is_safe, list_of_flagged_categories).
+
+        Text longer than the 10,000-char API limit is checked in consecutive
+        chunks and the flagged categories are combined — previously only
+        text[:10_000] was ever sent, so anything past it went unchecked.
+        A failing chunk fails open (documented design: a Content Safety
+        outage must not block generation), but flags found in chunks that
+        did succeed are still reported.
         """
         if not self._endpoint:
             log.debug("Content Safety endpoint not configured — skipping check")
@@ -60,25 +70,31 @@ class ContentSafetyClient:
             self._credential, "https://cognitiveservices.azure.com/.default"
         )()
         headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
-        body = {
-            "text": text[:10_000],  # API limit
-            "categories": ["Hate", "SelfHarm", "Violence"],
-            "outputType": "FourSeverityLevels"
-        }
+        # The Bicep-exported endpoint ends in "/", which would otherwise
+        # produce a "...com//contentsafety/..." URL.
+        endpoint = self._endpoint.rstrip("/")
+        url = f"{endpoint}/contentsafety/text:analyze?api-version=2024-09-01"
 
-        try:
-            async with httpx.AsyncClient(timeout=30) as client:
-                resp = await client.post(
-                    f"{self._endpoint}/contentsafety/text:analyze?api-version=2024-09-01",
-                    headers=headers, json=body
-                )
-                resp.raise_for_status()
-                results = resp.json().get("categoriesAnalysis", [])
-                flagged = [r["category"] for r in results if r.get("severity", 0) >= 2]
-                return len(flagged) == 0, flagged
-        except Exception as e:
-            log.warning("Content Safety check failed (allowing through): %s", e)
-            return True, []
+        flagged: list[str] = []
+        async with httpx.AsyncClient(timeout=30) as client:
+            for start in range(0, len(text), self.MAX_CHARS_PER_REQUEST):
+                body = {
+                    "text": text[start:start + self.MAX_CHARS_PER_REQUEST],
+                    "categories": ["Hate", "SelfHarm", "Violence"],
+                    "outputType": "FourSeverityLevels"
+                }
+                try:
+                    resp = await client.post(url, headers=headers, json=body)
+                    resp.raise_for_status()
+                    results = resp.json().get("categoriesAnalysis", [])
+                    flagged.extend(
+                        r["category"] for r in results if r.get("severity", 0) >= 2
+                    )
+                except Exception as e:
+                    log.warning("Content Safety check failed (allowing through): %s", e)
+
+        # Combine chunk results, de-duplicated and order-preserving.
+        return len(flagged) == 0, list(dict.fromkeys(flagged))
 
 
 class FoundryTracer:
