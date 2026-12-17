@@ -194,12 +194,12 @@ public class RfpOrchestrationService(
         // otherwise (tested against the real deployments, 2026-12).
         // SetNewMaxCompletionTokensEnabled makes the connector send MaxTokens
         // as max_completion_tokens; ReasoningEffort "none" disables the hidden
-        // reasoning. Proven by the stub-server request capture in the row's
-        // proof (qitem-20261217031044-2e4efde91d55224b).
+        // reasoning. Proven by a stub-server request capture of the
+        // connector's outgoing requests.
         // SKEXP0010 suppressed deliberately: SetNewMaxCompletionTokensEnabled
-        // is the only mechanism in SK 1.71.0 that emits max_completion_tokens
+        // is the only mechanism in SK 1.83.0 that emits max_completion_tokens
         // (verified against the connector's metadata — there is no plain
-        // MaxCompletionTokens property), and the row directs this switch.
+        // MaxCompletionTokens property).
 #pragma warning disable SKEXP0010
         var settings = new AzureOpenAIPromptExecutionSettings
         {
