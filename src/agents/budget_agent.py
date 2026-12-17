@@ -78,6 +78,6 @@ class BudgetAuditAgent(BaseAgent):
         super().__init__(AgentConfig(
             name="budget-audit",
             instructions=_INSTRUCTIONS,
-            model="gpt-4o",
+            model="gpt-6-sol",
             tools=_TOOLS,
         ))

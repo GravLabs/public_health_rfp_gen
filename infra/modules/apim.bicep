@@ -73,7 +73,7 @@ resource diagnostic 'Microsoft.ApiManagement/service/diagnostics@2024-05-01' = {
 
 // ── Backend ───────────────────────────────────────────────────────────────────
 // One backend -- the unified AI Foundry account (see infra/modules/foundry.bicep)
-// serves gpt-4o, gpt-4o-mini, and text-embedding-3-small off the same resource,
+// serves gpt-6-sol, gpt-6-luna, and text-embedding-3-small off the same resource,
 // so there's nothing to pool/route between the way the pre-Foundry-migration
 // design assumed (a fine-tuned-vs-base split that was never actually built).
 resource backend 'Microsoft.ApiManagement/service/backends@2024-05-01' = {
