@@ -181,6 +181,8 @@ module containerApps 'modules/container-apps.bicep' = {
       { name: 'APPLICATIONINSIGHTS_CONNECTION_STRING', value: monitoring.outputs.appInsightsConnectionString }
       { name: 'AZURE_APIM_GATEWAY_URL', value: apim.outputs.gatewayUrl }
       { name: 'AZURE_AI_FOUNDRY_PROJECT_ENDPOINT', value: foundry.outputs.projectEndpoint }
+      { name: 'AZURE_AI_FOUNDRY_NAME', value: foundry.outputs.name }
+      { name: 'AZURE_AI_FOUNDRY_PROJECT_NAME', value: foundry.outputs.projectName }
       { name: 'AZURE_CONTENT_SAFETY_ENDPOINT', value: foundry.outputs.endpoint }
       { name: 'MICROSOFT_APP_ID', value: botAppId }
       { name: 'MICROSOFT_APP_PASSWORD', value: botAppSecret }
