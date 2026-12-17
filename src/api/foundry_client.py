@@ -28,8 +28,11 @@ FOUNDRY_PROJECT_ENDPOINT = os.getenv("AZURE_AI_FOUNDRY_PROJECT_ENDPOINT", "")
 FOUNDRY_SUBSCRIPTION_ID = os.getenv("AZURE_SUBSCRIPTION_ID", "")
 FOUNDRY_RESOURCE_GROUP = os.getenv("AZURE_RESOURCE_GROUP", "")
 FOUNDRY_PROJECT_NAME = os.getenv("AZURE_AI_FOUNDRY_PROJECT_NAME", "")
+# The unified Foundry resource (Microsoft.CognitiveServices/accounts): model
+# deployments belong to the account, not to an ML workspace or a project.
+FOUNDRY_ACCOUNT_NAME = os.getenv("AZURE_AI_FOUNDRY_NAME", "")
 AZURE_OPENAI_ENDPOINT = os.getenv("AZURE_OPENAI_ENDPOINT", "")
-AZURE_OPENAI_CHAT_DEPLOYMENT = os.getenv("AZURE_OPENAI_CHAT_DEPLOYMENT", "gpt-6-sol")
+AZURE_OPENAI_GPT_DEPLOYMENT = os.getenv("AZURE_OPENAI_GPT_DEPLOYMENT", "gpt-6-sol")
 CONTENT_SAFETY_ENDPOINT = os.getenv("AZURE_CONTENT_SAFETY_ENDPOINT", "")
 
 
@@ -145,12 +148,18 @@ class FoundryProjectClient:
         return {"Authorization": f"Bearer {self._token_provider()}"}
 
     async def list_deployments(self) -> list[dict]:
-        """List available model deployments in the AI Foundry project."""
+        """List the model deployments of the AI Foundry account.
+
+        The deployments are Microsoft.CognitiveServices/accounts/deployments
+        resources (see infra/modules/foundry.bicep), so they are listed from
+        the account — the old MachineLearningServices workspace path belongs
+        to the pre-migration topology and always comes back empty here.
+        """
         url = (
             f"https://management.azure.com/subscriptions/{FOUNDRY_SUBSCRIPTION_ID}"
             f"/resourceGroups/{FOUNDRY_RESOURCE_GROUP}"
-            f"/providers/Microsoft.MachineLearningServices/workspaces/{FOUNDRY_PROJECT_NAME}"
-            f"/onlineDeployments?api-version=2024-04-01"
+            f"/providers/Microsoft.CognitiveServices/accounts/{FOUNDRY_ACCOUNT_NAME}"
+            f"/deployments?api-version=2024-10-01"
         )
         try:
             async with httpx.AsyncClient(timeout=20) as client:
@@ -166,6 +175,6 @@ class FoundryProjectClient:
         return {
             "endpoint": FOUNDRY_PROJECT_ENDPOINT,
             "project_name": FOUNDRY_PROJECT_NAME,
-            "chat_deployment": AZURE_OPENAI_CHAT_DEPLOYMENT,
+            "chat_deployment": AZURE_OPENAI_GPT_DEPLOYMENT,
             "content_safety_configured": bool(CONTENT_SAFETY_ENDPOINT),
         }

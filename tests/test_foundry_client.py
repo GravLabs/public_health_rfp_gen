@@ -197,3 +197,70 @@ async def test_is_safe_url_has_no_double_slash_for_trailing_slash_endpoint():
     assert is_safe is True
     assert urls == ["https://fake.cognitiveservices.azure.com"
                     "/contentsafety/text:analyze?api-version=2024-09-01"]
+
+
+# ── Deployment-listing regression tests ────────────────────────────────────────
+# The branch moved to a single Foundry resource (Microsoft.CognitiveServices/
+# accounts): deployments belong to the account — created as
+# Microsoft.CognitiveServices/accounts/deployments@2024-10-01 in
+# infra/modules/foundry.bicep — not to a Microsoft.MachineLearningServices
+# workspace, so the old workspaces/onlineDeployments path always lists nothing.
+
+def _mock_get_client(get_side_effect):
+    mock_client = AsyncMock()
+    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_client.__aexit__ = AsyncMock(return_value=False)
+    mock_client.get = AsyncMock(side_effect=get_side_effect)
+    return mock_client
+
+
+@pytest.mark.asyncio
+async def test_list_deployments_queries_the_account_path_and_returns_names():
+    urls = []
+    mock_resp = MagicMock()
+    mock_resp.raise_for_status = MagicMock()
+    mock_resp.json.return_value = {
+        "value": [{"name": "gpt-6-sol"}, {"name": "gpt-6-luna"}]
+    }
+
+    async def get(url, headers=None):
+        urls.append(url)
+        return mock_resp
+
+    with patch("foundry_client.DefaultAzureCredential"), \
+         patch("foundry_client.get_bearer_token_provider", return_value=lambda: "tok"), \
+         patch("foundry_client.FOUNDRY_SUBSCRIPTION_ID", "sub-123"), \
+         patch("foundry_client.FOUNDRY_RESOURCE_GROUP", "rg-1"), \
+         patch("foundry_client.FOUNDRY_PROJECT_NAME", "proj-1"), \
+         patch("foundry_client.FOUNDRY_ACCOUNT_NAME", "foundry-acct-1", create=True), \
+         patch("foundry_client.httpx.AsyncClient",
+               return_value=_mock_get_client(get)):
+        from foundry_client import FoundryProjectClient
+        client = FoundryProjectClient()
+        # The session conftest's get_bearer_token_provider mock returns a
+        # one-arg lambda; _headers() calls the provider with none. Set it
+        # directly, the same way the content-safety tests set client._endpoint.
+        client._token_provider = lambda: "tok"
+        deployments = await client.list_deployments()
+
+    assert urls == [
+        "https://management.azure.com/subscriptions/sub-123"
+        "/resourceGroups/rg-1"
+        "/providers/Microsoft.CognitiveServices/accounts/foundry-acct-1"
+        "/deployments?api-version=2024-10-01"
+    ]
+    assert [d["name"] for d in deployments] == ["gpt-6-sol", "gpt-6-luna"]
+
+
+@pytest.mark.asyncio
+async def test_project_info_reports_the_live_chat_deployment_key():
+    """AZURE_OPENAI_CHAT_DEPLOYMENT is a dead key nothing sets; the live key
+    infra/main.bicep passes is AZURE_OPENAI_GPT_DEPLOYMENT."""
+    with patch("foundry_client.DefaultAzureCredential"), \
+         patch("foundry_client.AZURE_OPENAI_GPT_DEPLOYMENT", "gpt-6-sol-live",
+               create=True):
+        from foundry_client import FoundryProjectClient
+        client = FoundryProjectClient()
+        info = await client.get_project_info()
+
+    assert info["chat_deployment"] == "gpt-6-sol-live"
