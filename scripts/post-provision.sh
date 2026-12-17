@@ -12,6 +12,9 @@ FAILED=0
 echo "=== Post-provision: Public Health RFP POC ==="
 
 source "$(dirname "${BASH_SOURCE[0]}")/lib-bot-identity.sh"
+# Safe azd env accessors (get_env / require_env) — see lib-env.sh for why the
+# obvious `|| echo default` pattern breaks with azd 1.30's stdout error text.
+source "$(dirname "${BASH_SOURCE[0]}")/lib-env.sh"
 
 # Bicep reports the storage account (and its containers) as "Succeeded" before
 # they're reliably queryable on the data plane — a brand-new storage account's
@@ -33,15 +36,24 @@ wait_for_container() {
 }
 
 # ── Resolve AZD environment variables ────────────────────────────────────────
-ACCOUNT=$(azd env get-value AZURE_STORAGE_ACCOUNT)
-SEARCH_ENDPOINT=$(azd env get-value AZURE_SEARCH_ENDPOINT)
-OPENAI_ENDPOINT=$(azd env get-value AZURE_OPENAI_ENDPOINT)
-APPINSIGHTS_CONN=$(azd env get-value APPLICATIONINSIGHTS_CONNECTION_STRING)
+# The storage account and endpoints are required by the upload/ingestion
+# steps: require_env prints a clear per-key error and returns 1 when missing,
+# the run is marked failed, and steps 1-3 skip instead of running az commands
+# with empty or error-text values. APPLICATIONINSIGHTS_CONNECTION_STRING only
+# feeds .env, so it stays optional.
+REQUIRED_ENV_OK=1
+ACCOUNT=$(require_env AZURE_STORAGE_ACCOUNT) || REQUIRED_ENV_OK=0
+SEARCH_ENDPOINT=$(require_env AZURE_SEARCH_ENDPOINT) || REQUIRED_ENV_OK=0
+OPENAI_ENDPOINT=$(require_env AZURE_OPENAI_ENDPOINT) || REQUIRED_ENV_OK=0
+APPINSIGHTS_CONN=$(get_env APPLICATIONINSIGHTS_CONNECTION_STRING)
+if [ "$REQUIRED_ENV_OK" -ne 1 ]; then FAILED=1; fi
 CONTAINER="rfp-corpus"
 
 echo ""
 echo "[1/9] Uploading sample RFPs to blob storage: ${ACCOUNT}/${CONTAINER}"
-if [ -d "data/sample-rfps" ]; then
+if [ "$REQUIRED_ENV_OK" -ne 1 ]; then
+  echo "      ✗ Skipped — required azd env values missing (see ERROR above)"
+elif [ -d "data/sample-rfps" ]; then
   if wait_for_container "$ACCOUNT" "$CONTAINER"; then
     az storage blob upload-batch \
       --account-name "$ACCOUNT" \
@@ -59,7 +71,9 @@ else
 fi
 
 echo "[2/9] Uploading eval examples to golden-dataset container"
-if [ -d "data/eval-examples" ]; then
+if [ "$REQUIRED_ENV_OK" -ne 1 ]; then
+  echo "      ✗ Skipped — required azd env values missing (see ERROR above)"
+elif [ -d "data/eval-examples" ]; then
   if wait_for_container "$ACCOUNT" "golden-dataset"; then
     az storage blob upload-batch \
       --account-name "$ACCOUNT" \
@@ -77,46 +91,55 @@ else
 fi
 
 echo "[3/9] Creating AI Search index and running ingestion pipeline"
-if [ -f "src/ingestion/create_index.py" ]; then
+if [ "$REQUIRED_ENV_OK" -ne 1 ]; then
+  echo "      ✗ Skipped — required azd env values missing (see ERROR above)"
+elif [ -f "src/ingestion/create_index.py" ]; then
   export AZURE_SEARCH_ENDPOINT="$SEARCH_ENDPOINT"
   export AZURE_OPENAI_ENDPOINT="$OPENAI_ENDPOINT"
   export AZURE_STORAGE_ACCOUNT="$ACCOUNT"
   # Without this, indexer.py falls back to its own hardcoded default, which
   # has drifted from the model Bicep actually deploys — see indexer.py.
-  export AZURE_OPENAI_EMBEDDING_DEPLOYMENT="$(azd env get-value AZURE_OPENAI_EMBEDDING_DEPLOYMENT 2>/dev/null || echo text-embedding-3-small)"
+  export AZURE_OPENAI_EMBEDDING_DEPLOYMENT="$(get_env AZURE_OPENAI_EMBEDDING_DEPLOYMENT text-embedding-3-small)"
 
-  # CLI user lacks data-plane RBAC on Search and OpenAI — fetch keys via ARM
-  RESOURCE_GROUP=$(azd env get-value AZURE_RESOURCE_GROUP)
-  SEARCH_SERVICE=$(echo "$SEARCH_ENDPOINT" | sed 's|https://||' | cut -d'.' -f1)
-  OPENAI_RESOURCE=$(echo "$OPENAI_ENDPOINT" | sed 's|https://||' | cut -d'.' -f1)
-  export AZURE_SEARCH_ADMIN_KEY=$(az search admin-key show \
-    --resource-group "$RESOURCE_GROUP" \
-    --service-name "$SEARCH_SERVICE" \
-    --query primaryKey -o tsv)
-  export AZURE_OPENAI_API_KEY=$(az cognitiveservices account keys list \
-    --resource-group "$RESOURCE_GROUP" \
-    --name "$OPENAI_RESOURCE" \
-    --query key1 -o tsv)
-  export AZURE_STORAGE_KEY=$(az storage account keys list \
-    --resource-group "$RESOURCE_GROUP" \
-    --account-name "$ACCOUNT" \
-    --query "[0].value" -o tsv)
+  # CLI user lacks data-plane RBAC on Search and OpenAI — fetch keys via ARM.
+  # Without the resource group these lookups would run against "" and resolve
+  # nothing meaningful, so skip the step with a clear message instead.
+  RESOURCE_GROUP=$(get_env AZURE_RESOURCE_GROUP)
+  if [ -z "$RESOURCE_GROUP" ]; then
+    echo "      ✗ AZURE_RESOURCE_GROUP not set — cannot fetch keys for ingestion"
+    FAILED=1
+  else
+    SEARCH_SERVICE=$(echo "$SEARCH_ENDPOINT" | sed 's|https://||' | cut -d'.' -f1)
+    OPENAI_RESOURCE=$(echo "$OPENAI_ENDPOINT" | sed 's|https://||' | cut -d'.' -f1)
+    export AZURE_SEARCH_ADMIN_KEY=$(az search admin-key show \
+      --resource-group "$RESOURCE_GROUP" \
+      --service-name "$SEARCH_SERVICE" \
+      --query primaryKey -o tsv)
+    export AZURE_OPENAI_API_KEY=$(az cognitiveservices account keys list \
+      --resource-group "$RESOURCE_GROUP" \
+      --name "$OPENAI_RESOURCE" \
+      --query key1 -o tsv)
+    export AZURE_STORAGE_KEY=$(az storage account keys list \
+      --resource-group "$RESOURCE_GROUP" \
+      --account-name "$ACCOUNT" \
+      --query "[0].value" -o tsv)
 
-  echo "      Installing ingestion dependencies..."
-  # --target avoids needing python3-venv and bypasses externally-managed-environment
-  if pip3 install --target /tmp/pubhealth-ingest-deps -r src/ingestion/requirements.txt -q 2>/dev/null \
-    || pip3 install --target /tmp/pubhealth-ingest-deps -r src/ingestion/requirements.txt -q; then
-    if PYTHONPATH="/tmp/pubhealth-ingest-deps:$PWD/src/ingestion" python3 src/ingestion/create_index.py; then
-      # pipeline.py imports local siblings (document_parser, chunker, indexer) via PYTHONPATH
-      PYTHONPATH="/tmp/pubhealth-ingest-deps:$PWD/src/ingestion" python3 src/ingestion/pipeline.py \
-        || { echo "      ✗ Ingestion pipeline failed"; FAILED=1; }
+    echo "      Installing ingestion dependencies..."
+    # --target avoids needing python3-venv and bypasses externally-managed-environment
+    if pip3 install --target /tmp/pubhealth-ingest-deps -r src/ingestion/requirements.txt -q 2>/dev/null \
+      || pip3 install --target /tmp/pubhealth-ingest-deps -r src/ingestion/requirements.txt -q; then
+      if PYTHONPATH="/tmp/pubhealth-ingest-deps:$PWD/src/ingestion" python3 src/ingestion/create_index.py; then
+        # pipeline.py imports local siblings (document_parser, chunker, indexer) via PYTHONPATH
+        PYTHONPATH="/tmp/pubhealth-ingest-deps:$PWD/src/ingestion" python3 src/ingestion/pipeline.py \
+          || { echo "      ✗ Ingestion pipeline failed"; FAILED=1; }
+      else
+        echo "      ✗ Search index creation failed"
+        FAILED=1
+      fi
     else
-      echo "      ✗ Search index creation failed"
+      echo "      ✗ Failed to install ingestion dependencies"
       FAILED=1
     fi
-  else
-    echo "      ✗ Failed to install ingestion dependencies"
-    FAILED=1
   fi
 else
   echo "      ⚠ src/ingestion/create_index.py not found — skipping ingestion"
@@ -127,8 +150,8 @@ echo "[4/9] AI Foundry"
 # account name/endpoint and the AI Search connection are both declared
 # natively in Bicep now (Microsoft.CognitiveServices/accounts/connections),
 # not scripted here. Nothing to provision in this step beyond reporting.
-FOUNDRY_ENDPOINT=$(azd env get-value AZURE_AI_FOUNDRY_PROJECT_ENDPOINT)
-FOUNDRY_PROJECT_NAME=$(azd env get-value AZURE_AI_FOUNDRY_PROJECT_NAME)
+FOUNDRY_ENDPOINT=$(get_env AZURE_AI_FOUNDRY_PROJECT_ENDPOINT)
+FOUNDRY_PROJECT_NAME=$(get_env AZURE_AI_FOUNDRY_PROJECT_NAME)
 echo "      ✓ AI Foundry vars: $FOUNDRY_PROJECT_NAME @ $FOUNDRY_ENDPOINT"
 
 echo "[5/9] Fabric setup"
@@ -150,12 +173,12 @@ echo "[5/9] Fabric setup"
 # device-code flow when the current workspace identity doesn't match
 # FABRIC_SITE_GRANT_APP_ID from a previous successful run, so ordinary
 # re-provisions (workspace unchanged) don't prompt for anything.
-SP_SITE_ID_FOR_FABRIC=$(azd env get-value SHAREPOINT_SITE_ID 2>/dev/null || echo "")
+SP_SITE_ID_FOR_FABRIC=$(get_env SHAREPOINT_SITE_ID)
 if [ -n "$SP_SITE_ID_FOR_FABRIC" ]; then
-  TENANT_ID=$(azd env get-value AZURE_TENANT_ID 2>/dev/null || echo "")
-  RESOURCE_GROUP=$(azd env get-value AZURE_RESOURCE_GROUP 2>/dev/null || echo "")
+  TENANT_ID=$(get_env AZURE_TENANT_ID)
+  RESOURCE_GROUP=$(get_env AZURE_RESOURCE_GROUP)
   MI_OID_FOR_FABRIC=$(az identity list -g "$RESOURCE_GROUP" --query "[0].principalId" -o tsv 2>/dev/null || echo "")
-  LAST_GRANTED_APP_ID=$(azd env get-value FABRIC_SITE_GRANT_APP_ID 2>/dev/null || echo "")
+  LAST_GRANTED_APP_ID=$(get_env FABRIC_SITE_GRANT_APP_ID)
 
   if pip3 install --target /tmp/pubhealth-fabric-deps -r fabric/requirements.txt -q 2>/dev/null \
     || pip3 install --target /tmp/pubhealth-fabric-deps -r fabric/requirements.txt -q; then
@@ -165,8 +188,8 @@ if [ -n "$SP_SITE_ID_FOR_FABRIC" ]; then
       --api-managed-identity-principal-id "$MI_OID_FOR_FABRIC" \
       --last-granted-app-id "$LAST_GRANTED_APP_ID" \
       --set-azd-env; then
-      FABRIC_WORKSPACE=$(azd env get-value FABRIC_WORKSPACE_ID 2>/dev/null || echo "")
-      FABRIC_LAKEHOUSE=$(azd env get-value FABRIC_LAKEHOUSE_ID 2>/dev/null || echo "")
+      FABRIC_WORKSPACE=$(get_env FABRIC_WORKSPACE_ID)
+      FABRIC_LAKEHOUSE=$(get_env FABRIC_LAKEHOUSE_ID)
       API_APP_NAME=$(az containerapp list -g "$RESOURCE_GROUP" \
         --query "[?tags.\"azd-service-name\"=='api'].name | [0]" -o tsv 2>/dev/null || echo "")
       # Deliberately NOT passing --image here even though we have it available —
@@ -200,7 +223,7 @@ else
 fi
 
 echo "[6/9] Verifying Teams bot identity (App Registration + Service Principal)"
-BOT_APP_ID_CHECK=$(azd env get-value BOT_APP_ID 2>/dev/null || echo "")
+BOT_APP_ID_CHECK=$(get_env BOT_APP_ID)
 if [ -n "$BOT_APP_ID_CHECK" ]; then
   if bot_identity_ensure "$BOT_APP_ID_CHECK"; then
     echo "      ✓ Bot App Registration + Service Principal confirmed"
@@ -227,13 +250,13 @@ echo "[7/9] Syncing Teams app manifest to the live API endpoint"
 # TEAMS_APP_DEVELOPER_NAME being cached, since that's only set once,
 # interactively, by install.sh Phase 5 -- first-time setup still goes
 # through that, same pattern as SharePoint/Fabric below.
-DEV_NAME=$(azd env get-value TEAMS_APP_DEVELOPER_NAME 2>/dev/null || echo "")
+DEV_NAME=$(get_env TEAMS_APP_DEVELOPER_NAME)
 if [ -n "$BOT_APP_ID_CHECK" ] && [ -n "$DEV_NAME" ]; then
-  DEV_URL=$(azd env get-value TEAMS_APP_DEVELOPER_URL 2>/dev/null || echo "")
+  DEV_URL=$(get_env TEAMS_APP_DEVELOPER_URL)
   # Resolved independently rather than reusing an earlier step's
   # $RESOURCE_GROUP -- that assignment only happens if the ingestion (step 3)
   # or Fabric (step 5) branch actually runs, so it can't be relied on here.
-  MANIFEST_RG=$(azd env get-value AZURE_RESOURCE_GROUP 2>/dev/null || echo "")
+  MANIFEST_RG=$(get_env AZURE_RESOURCE_GROUP)
   MANIFEST_API_APP=$(az containerapp list -g "$MANIFEST_RG" \
     --query "[?tags.\"azd-service-name\"=='api'].name | [0]" -o tsv 2>/dev/null || echo "")
   MANIFEST_FQDN=$(az containerapp show -n "$MANIFEST_API_APP" -g "$MANIFEST_RG" \
@@ -285,12 +308,12 @@ echo "[8/9] Re-wiring SharePoint (managed identity role + container env vars)"
 # sharepoint_url: null with write_to_sharepoint: true, no error anywhere).
 # Only runs automatically when SHAREPOINT_SITE_ID is already cached — first-time
 # interactive setup (choosing a site/library) still goes through install.sh Phase 6.
-SP_SITE_ID=$(azd env get-value SHAREPOINT_SITE_ID 2>/dev/null || echo "")
+SP_SITE_ID=$(get_env SHAREPOINT_SITE_ID)
 if [ -n "$SP_SITE_ID" ]; then
-  SP_LIBRARY=$(azd env get-value SHAREPOINT_DRAFT_LIBRARY 2>/dev/null || echo "Shared Documents")
+  SP_LIBRARY=$(get_env SHAREPOINT_DRAFT_LIBRARY "Shared Documents")
   # Resolved independently rather than reusing step 3's $RESOURCE_GROUP —
   # that assignment only happens if the ingestion branch runs.
-  RESOURCE_GROUP=$(azd env get-value AZURE_RESOURCE_GROUP 2>/dev/null || echo "")
+  RESOURCE_GROUP=$(get_env AZURE_RESOURCE_GROUP)
   MI_OID=$(az identity list -g "$RESOURCE_GROUP" --query "[0].principalId" -o tsv 2>/dev/null || echo "")
   GRAPH_SP=$(az ad sp show --id 00000003-0000-0000-c000-000000000000 --query id -o tsv 2>/dev/null || echo "")
   if [ -n "$MI_OID" ] && [ -n "$GRAPH_SP" ]; then
@@ -330,7 +353,7 @@ echo "[9/9] Writing .env file from AZD environment"
 # azd env value infra/main.bicepparam reads at provision time, with the same
 # 2500 default main.bicep and the README use. (The retired o3-mini deployment
 # line was removed — nothing in src/ reads AZURE_OPENAI_O3_DEPLOYMENT.)
-MONTHLY_BUDGET_USD=$(azd env get-value MONTHLY_BUDGET_USD 2>/dev/null || echo 2500)
+MONTHLY_BUDGET_USD=$(get_env MONTHLY_BUDGET_USD 2500)
 cat > .env << EOF
 AZURE_SEARCH_ENDPOINT=${SEARCH_ENDPOINT}
 AZURE_OPENAI_ENDPOINT=${OPENAI_ENDPOINT}
