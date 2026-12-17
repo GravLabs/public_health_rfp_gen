@@ -757,11 +757,20 @@ async def foundry_info():
 async def _azure_openai_chat(messages: list[dict], *, max_tokens: int = 2000, json_mode: bool = False) -> str:
     from azure.identity.aio import DefaultAzureCredential as AsyncCred
     endpoint = os.getenv("AZURE_OPENAI_ENDPOINT", "").rstrip("/")
-    deployment = os.getenv("AZURE_OPENAI_GPT_DEPLOYMENT", "gpt-4o")
+    deployment = os.getenv("AZURE_OPENAI_GPT_DEPLOYMENT", "gpt-6-sol")
     async with AsyncCred() as cred:
         token = await cred.get_token("https://cognitiveservices.azure.com/.default")
     url = f"{endpoint}/openai/deployments/{deployment}/chat/completions?api-version=2024-06-01"
-    body: dict = {"messages": messages, "max_tokens": max_tokens, "temperature": 0.1}
+    # max_completion_tokens (not max_tokens — the gpt-6 deployments reject the
+    # legacy name with a 400) and reasoning_effort "none" (without it the
+    # models spend part of the output limit on hidden reasoning). The internal
+    # kwarg keeps the max_tokens name; callers are unchanged.
+    body: dict = {
+        "messages": messages,
+        "max_completion_tokens": max_tokens,
+        "reasoning_effort": "none",
+        "temperature": 0.1,
+    }
     if json_mode:
         body["response_format"] = {"type": "json_object"}
     async with httpx.AsyncClient(timeout=120) as client:

@@ -16,13 +16,20 @@ from azure.ai.evaluation import AzureOpenAIModelConfiguration, GroundednessEvalu
 from azure.identity import DefaultAzureCredential
 
 AZURE_OPENAI_ENDPOINT = os.getenv("AZURE_OPENAI_ENDPOINT", "")
-MINI_DEPLOYMENT = os.getenv("AZURE_OPENAI_MINI_DEPLOYMENT", "gpt-4o-mini")
+MINI_DEPLOYMENT = os.getenv("AZURE_OPENAI_MINI_DEPLOYMENT", "gpt-6-luna")
 
 _model_config = AzureOpenAIModelConfiguration(
     azure_endpoint=AZURE_OPENAI_ENDPOINT,
     azure_deployment=MINI_DEPLOYMENT,
 )
-_evaluator = GroundednessEvaluator(model_config=_model_config, credential=DefaultAzureCredential())
+# is_reasoning_model=True: without it the SDK sends the legacy chat-completions
+# shape the gpt-6 deployments reject with a 400 (confirmed against the real
+# deployments, 2026-12).
+_evaluator = GroundednessEvaluator(
+    model_config=_model_config,
+    credential=DefaultAzureCredential(),
+    is_reasoning_model=True,
+)
 
 
 def score_groundedness(generated_text: str, input_spec: dict) -> float:
