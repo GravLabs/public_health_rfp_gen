@@ -815,7 +815,7 @@ async def review_proposal(body: ReviewRequest) -> ReviewResult:
         {"role": "user", "content": (
             f"Evaluation criteria:\n{criteria_list}\n\n"
             f"Program area: {body.program_area or 'Public Health Laboratory'}\n\n"
-            f"Proposal text:\n{body.proposal_text[:8000]}"
+            f"Proposal text:\n{body.proposal_text}"
         )},
     ], max_tokens=2000, json_mode=True)
     data = json.loads(content)
@@ -841,9 +841,11 @@ async def audit_budget(body: BudgetAuditRequest) -> BudgetAuditResult:
         {"role": "user", "content": (
             f"Total award amount: ${body.total_funding:,.0f}\n"
             f"Program area: {body.program_area or 'Public Health Laboratory'}\n\n"
-            f"Budget narrative:\n{body.budget_text[:8000]}"
+            f"Budget narrative:\n{body.budget_text}"
         )},
-    ], max_tokens=2000, json_mode=True)
+        # One answer entry per budget line: a long budget needs more than the
+        # default limit, or the JSON is cut off and cannot be parsed.
+    ], max_tokens=8000, json_mode=True)
     data = json.loads(content)
     line_items = [BudgetLineItem(**li) for li in data.get("line_items", [])]
 
