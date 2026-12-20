@@ -82,8 +82,13 @@ def judge_groundedness(generated_text: str, input_spec: dict) -> tuple[float, di
             f"PARAMETERS:\n{params_summary}\n\nSOURCES:\n{sources}\n\nDRAFT:\n{generated_text}"
         )},
     ])
-    supported = int(verdict.get("supported", 0))
-    unsupported = int(verdict.get("unsupported", 0))
+    # JSON mode guarantees JSON, not these keys. Without valid counts there is no
+    # score: raise, and the gate reports the metric as skipped instead of 1.0.
+    supported, unsupported = verdict.get("supported"), verdict.get("unsupported")
+    if not all(type(n) is int and n >= 0 for n in (supported, unsupported)):
+        raise ValueError(f"judge reply has no valid claim counts: {verdict}")
+    # A claim the judge listed as unsupported counts even if its total missed it.
+    unsupported = max(unsupported, len(verdict.get("unsupported_claims") or []))
     total = supported + unsupported
     return (supported / total if total else 1.0), verdict
 

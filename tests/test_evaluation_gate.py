@@ -227,6 +227,32 @@ def test_groundedness_score_is_the_share_of_supported_claims():
         assert groundedness.score_groundedness("Some RFP text.", {}) == 1.0
 
 
+@pytest.mark.parametrize("reply", [
+    {},
+    {"unsupported_claims": ["NotARealNet"]},
+    {"supported": 3},
+    {"supported": None, "unsupported": 1},
+    {"supported": -2, "unsupported": -3},
+    {"supported": 3.9, "unsupported": 0.1},
+])
+def test_groundedness_judge_reply_without_valid_counts_is_an_error(reply):
+    from unittest.mock import patch
+    from evaluators import groundedness
+
+    with patch.object(groundedness, "_judge", return_value=reply):
+        with pytest.raises(ValueError):
+            groundedness.judge_groundedness("draft", {})
+
+
+def test_listed_unsupported_claims_count_when_the_total_misses_them():
+    from unittest.mock import patch
+    from evaluators import groundedness
+
+    reply = {"supported": 1, "unsupported": 0, "unsupported_claims": ["NotARealNet"]}
+    with patch.object(groundedness, "_judge", return_value=reply):
+        assert groundedness.judge_groundedness("draft", {})[0] == 0.5
+
+
 def test_score_coherence_normalizes_sdk_likert_score():
     from unittest.mock import patch
     from evaluators import coherence
