@@ -1,5 +1,8 @@
 """Groundedness is judged against what the draft was written from.
 
+The judge checks the draft's real-world factual claims against the request
+parameters and the retrieved RFP excerpts.
+
 Before the fix the evaluator's only context was five request numbers, so it
 scored every live draft 2 out of 5 (0.25): almost nothing in a full RFP can be
 supported by a funding total and a month count. The retrieved RFP excerpts the
@@ -25,31 +28,39 @@ SOURCES = "[RFP: RFP-2021-FLU-016 | Section: scope_of_work]\nEstablish ICU-based
 
 class _Recorder:
     def __init__(self):
-        self.kwargs = None
+        self.user = None
 
-    def __call__(self, **kwargs):
-        self.kwargs = kwargs
-        return {"groundedness": 4.0}
+    def __call__(self, messages):
+        self.user = messages[-1]["content"]
+        return {"supported": 3, "unsupported": 1}
 
 
-def test_evaluator_context_includes_retrieved_sources(monkeypatch):
+def test_judge_sees_parameters_and_retrieved_sources(monkeypatch):
     from evaluators import groundedness
     rec = _Recorder()
-    monkeypatch.setattr(groundedness, "_evaluator", rec)
+    monkeypatch.setattr(groundedness, "_judge", rec)
     groundedness.score_groundedness("draft", {"program_area": "Influenza", "_grounding_context": SOURCES})
-    ctx = rec.kwargs["context"]
-    assert "program_area=Influenza" in ctx
-    assert SOURCES in ctx
+    assert "PARAMETERS:\nprogram_area=Influenza" in rec.user
+    assert f"SOURCES:\n{SOURCES}" in rec.user
     # the sources are not repeated inside the parameter list
-    assert "_grounding_context" not in ctx
+    assert "_grounding_context" not in rec.user
 
 
-def test_evaluator_context_without_sources_is_parameters_only(monkeypatch):
+def test_judge_without_sources_says_so(monkeypatch):
     from evaluators import groundedness
     rec = _Recorder()
-    monkeypatch.setattr(groundedness, "_evaluator", rec)
+    monkeypatch.setattr(groundedness, "_judge", rec)
     groundedness.score_groundedness("draft", {"program_area": "Influenza", "_grounding_context": ""})
-    assert rec.kwargs["context"] == "Program parameters: program_area=Influenza"
+    assert "SOURCES:\n(none)" in rec.user
+
+
+def test_judge_instructions_exclude_terms_the_rfp_sets():
+    """The judge checks claims about the world, not the RFP's own terms
+    (the SDK metric scored every live draft 2/5 for setting deadlines)."""
+    from evaluators.groundedness import JUDGE_INSTRUCTIONS
+    for term in ("deadlines", "performance targets", "milestones", "evaluation criteria"):
+        assert term in JUDGE_INSTRUCTIONS
+    assert "not\nyour own knowledge" in JUDGE_INSTRUCTIONS
 
 
 def _request():
