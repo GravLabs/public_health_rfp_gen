@@ -238,11 +238,20 @@ async def _run_evaluation(draft: RfpDraft, request: RfpRequest) -> EvaluationRes
     from gate import evaluate_draft
 
     params = {
+        "program_area": request.program_area,
+        "federal_sponsor": request.federal_sponsor,
         "total_funding": request.total_funding,
         "period_of_performance_months": request.period_of_performance_months,
+        "estimated_awards_min": request.estimated_awards_min,
+        "estimated_awards_max": request.estimated_awards_max,
         "cost_sharing_required": request.cost_sharing_required,
         "award_range_min": request.award_range_min,
         "award_range_max": request.award_range_max,
+        "fiscal_year": request.fiscal_year,
+        "key_requirements": "; ".join(request.key_requirements) or None,
+        # The sources the draft was written from. Groundedness is judged
+        # against these plus the parameters above.
+        "_grounding_context": draft.grounding_text,
     }
 
     decision = evaluate_draft(
@@ -358,6 +367,7 @@ async def generate_and_evaluate(request: RfpRequest) -> GenerateAndEvaluateRespo
         "federal_sponsor": draft.federal_sponsor,
         "generated_at": draft.generated_at,
         "token_usage": draft.token_usage,
+        "grounding_text": draft.grounding_text,
         "request": request,
         "status": DraftStatus.PENDING,
         "gate_decision": evaluation.gate_decision,
@@ -397,6 +407,7 @@ async def generate_stream(request: RfpRequest):
 
             total_prompt_tokens = 0
             total_completion_tokens = 0
+            grounding_parts: list[str] = []
 
             async with httpx.AsyncClient(timeout=300) as client:
                 async with client.stream(
@@ -408,6 +419,8 @@ async def generate_stream(request: RfpRequest):
                         if not line:
                             continue
                         evt = json.loads(line)
+                        if evt.get("groundingText"):
+                            grounding_parts.append(evt["groundingText"])
                         if evt["type"] == "section":
                             sections[evt["sectionKey"]] = evt.get("sectionText", "")
                             # The orchestrator computes real per-section token counts
@@ -432,6 +445,7 @@ async def generate_stream(request: RfpRequest):
                 generated_at=datetime.utcnow().isoformat() + "Z",
                 sections=sections,
                 grounding_chunks=[],
+                grounding_text="".join(grounding_parts),
                 token_usage=TokenUsage(
                     prompt_tokens=total_prompt_tokens,
                     completion_tokens=total_completion_tokens,
@@ -456,6 +470,7 @@ async def generate_stream(request: RfpRequest):
                 "federal_sponsor": draft.federal_sponsor,
                 "generated_at": draft.generated_at,
                 "token_usage": draft.token_usage,
+                "grounding_text": draft.grounding_text,
                 "request": request,
                 "status": DraftStatus.PENDING,
                 "gate_decision": evaluation.gate_decision,
@@ -605,6 +620,7 @@ async def _reevaluate_and_persist_edit(draft_id: str, cached: dict,
         generated_at=cached["generated_at"],
         sections=candidate_sections,
         token_usage=cached["token_usage"],
+        grounding_text=cached.get("grounding_text", ""),
     )
     await _check_content_safety(candidate_sections)
     evaluation = await _run_evaluation(draft, cached["request"])

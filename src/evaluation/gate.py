@@ -118,8 +118,8 @@ def evaluate_draft(draft_id: str, draft: dict[str, str], input_spec: dict[str, A
 
         full_text = "\n\n".join(draft.values())
         g_score = score_groundedness(full_text, input_spec)
-        # Groundedness is informational — we ground against input_spec params, not
-        # retrieved doc chunks, so low scores don't reliably indicate draft quality.
+        # Groundedness is informational: it is judged against the request parameters
+        # and the retrieved RFP excerpts, and is reported but never blocks.
         gs = EvalScore("groundedness", g_score, THRESHOLDS["groundedness"],
                        g_score >= THRESHOLDS["groundedness"])
         scores.append(gs)

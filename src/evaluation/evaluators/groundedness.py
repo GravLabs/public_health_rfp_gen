@@ -2,10 +2,10 @@
 Groundedness evaluator — uses the Azure AI Foundry Evaluation SDK
 (azure-ai-evaluation) directly, not a hand-rolled REST call.
 
-Evaluates whether the RFP content is grounded in (consistent with) the
-stated input parameters (program area, sponsor, funding, period) — not
-retrieved document chunks, so a low score here is informational, not
-necessarily a draft-quality problem (see gate.py's comment on this).
+Evaluates whether the RFP content is supported by what it was written from:
+the request parameters and the excerpts of similar RFPs that retrieval gave
+the generator (input_spec["_grounding_context"]). The score is reported but
+never blocks (see gate.py).
 
 Auth: DefaultAzureCredential (managed identity) — no API keys.
 """
@@ -38,10 +38,14 @@ def score_groundedness(generated_text: str, input_spec: dict) -> float:
         f"{k}={v}" for k, v in input_spec.items()
         if k not in ("_grounding_context",) and v is not None
     )
+    context = f"Program parameters: {params_summary}"
+    sources = input_spec.get("_grounding_context")
+    if sources:
+        context += f"\n\nExcerpts from similar RFPs the draft was written from:\n{sources}"
     result = _evaluator(
         query="Generate a federal public health cooperative agreement RFP consistent with these parameters.",
         response=generated_text,
-        context=f"Program parameters: {params_summary}",
+        context=context,
     )
     raw = result.get("groundedness", 3.0)
     return (float(raw) - 1.0) / 4.0

@@ -988,7 +988,7 @@ flowchart TD
             <td><strong>Groundedness</strong></td>
             <td>AI-assisted (azure-ai-evaluation, gpt-6-luna judge)</td>
             <td class="right">≥ 0.85</td>
-            <td>Draft scored against the input parameters (program area, sponsor, funding, period) — informational, never blocking</td>
+            <td>Draft scored against the request parameters and the excerpts of similar RFPs it was written from — informational, never blocking</td>
           </tr>
           <tr>
             <td><strong>Completeness</strong></td>
@@ -1036,7 +1036,7 @@ _evaluator = GroundednessEvaluator(
 
 result = _evaluator(query=<span class="str">"Generate a federal public health cooperative agreement RFP..."</span>,
                     response=generated_text,
-                    context=params_summary)
+                    context=params_summary + retrieved_rfp_excerpts)
 score = (float(result.get(<span class="str">"groundedness"</span>, 3.0)) - 1.0) / 4.0  <span class="comment"># Likert 1–5 → 0–1</span></code></pre>
 
     <p>Key files: <code>src/evaluation/gate.py</code>, <code>src/evaluation/evaluators/groundedness.py</code>, <code>src/evaluation/evaluators/completeness.py</code>, <code>src/evaluation/evaluators/parameter_accuracy.py</code>, <code>src/evaluation/evaluators/compliance.py</code>, <code>src/evaluation/evaluators/coherence.py</code>.</p>
