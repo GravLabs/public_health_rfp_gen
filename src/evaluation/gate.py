@@ -111,31 +111,38 @@ def evaluate_draft(draft_id: str, draft: dict[str, str], input_spec: dict[str, A
     if not cc.passed:
         blocking.append(f"compliance_coverage={compliance_score:.2f}: {compliance_detail}")
 
-    # 4. Groundedness + Coherence via AI Foundry Evaluation SDK (LLM-based)
+    # 4. Groundedness + Coherence (LLM-based). Each has its own error handling, so a
+    # failed groundedness call cannot skip coherence, which blocks.
+    import traceback
+    full_text = "\n\n".join(draft.values())
+
     try:
-        from evaluators.groundedness import score_groundedness
-        from evaluators.coherence import score_coherence
-
-        full_text = "\n\n".join(draft.values())
-        g_score = score_groundedness(full_text, input_spec)
-        # Groundedness is informational: it is judged against the request parameters
-        # and the retrieved RFP excerpts, and is reported but never blocks.
+        from evaluators.groundedness import judge_groundedness
+        g_score, verdict = judge_groundedness(full_text, input_spec)
+        # Groundedness is informational: the share of the draft's real-world factual
+        # claims supported by the request parameters and the retrieved RFP excerpts.
+        # It is reported but never blocks.
+        unsupported = verdict.get("unsupported_claims") or []
         gs = EvalScore("groundedness", g_score, THRESHOLDS["groundedness"],
-                       g_score >= THRESHOLDS["groundedness"])
+                       g_score >= THRESHOLDS["groundedness"],
+                       f"unsupported: {unsupported}" if unsupported else "")
         scores.append(gs)
+    except Exception as e:
+        print(f"[gate] groundedness evaluator error: {e}", flush=True)
+        traceback.print_exc()
+        scores.append(EvalScore("groundedness", 0.0, THRESHOLDS["groundedness"], True, f"skipped: {e}"))
 
+    try:
+        from evaluators.coherence import score_coherence
         c_score = score_coherence(full_text)
         cs = EvalScore("coherence", c_score, THRESHOLDS["coherence"],
                        c_score >= THRESHOLDS["coherence"])
         scores.append(cs)
         if not cs.passed:
             blocking.append(f"coherence={c_score:.2f} < {THRESHOLDS['coherence']}")
-
     except Exception as e:
-        import traceback
-        print(f"[gate] LLM evaluator error: {e}", flush=True)
+        print(f"[gate] coherence evaluator error: {e}", flush=True)
         traceback.print_exc()
-        scores.append(EvalScore("groundedness", 0.0, THRESHOLDS["groundedness"], True, f"skipped: {e}"))
         scores.append(EvalScore("coherence", 0.0, THRESHOLDS["coherence"], True, f"skipped: {e}"))
 
     result = GateResult.PASS if not blocking else GateResult.FAIL
