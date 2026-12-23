@@ -253,6 +253,16 @@ def test_listed_unsupported_claims_count_when_the_total_misses_them():
         assert groundedness.judge_groundedness("draft", {})[0] == 0.5
 
 
+@pytest.mark.parametrize("claims", [["NotARealNet"] * 3, "oops", {"a": 1, "b": 2}])
+def test_repeated_or_malformed_claim_lists_do_not_inflate_unsupported(claims):
+    from unittest.mock import patch
+    from evaluators import groundedness
+
+    reply = {"supported": 9, "unsupported": 1, "unsupported_claims": claims}
+    with patch.object(groundedness, "_judge", return_value=reply):
+        assert groundedness.judge_groundedness("draft", {})[0] == 0.9
+
+
 def test_score_coherence_normalizes_sdk_likert_score():
     from unittest.mock import patch
     from evaluators import coherence
