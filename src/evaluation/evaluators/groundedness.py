@@ -88,7 +88,9 @@ def judge_groundedness(generated_text: str, input_spec: dict) -> tuple[float, di
     if not all(type(n) is int and n >= 0 for n in (supported, unsupported)):
         raise ValueError(f"judge reply has no valid claim counts: {verdict}")
     # A claim the judge listed as unsupported counts even if its total missed it.
-    unsupported = max(unsupported, len(verdict.get("unsupported_claims") or []))
+    claims = verdict.get("unsupported_claims")
+    listed = {str(c) for c in claims} if isinstance(claims, list) else set()
+    unsupported = max(unsupported, len(listed))
     total = supported + unsupported
     return (supported / total if total else 1.0), verdict
 
