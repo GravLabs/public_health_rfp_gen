@@ -18,6 +18,11 @@ public class RfpOrchestrationService(
 {
     private static readonly JsonSerializerOptions JsonOpts = new() { WriteIndented = true };
 
+    // The one final-report deadline. Every section call sees it, so two sections
+    // cannot give different deadlines (a live draft once said 30 days in Scope of
+    // Work and 90 in Reporting Requirements, and failed the coherence gate).
+    internal const int FinalReportDueDays = 90;
+
     private static readonly Dictionary<string, (string prompt, int minWords)> SectionPrompts = new()
     {
         [SectionType.Background] = (
@@ -30,7 +35,7 @@ public class RfpOrchestrationService(
         [SectionType.FundingParameters] = (
             "Write the Funding Parameters section as a structured table and narrative. " +
             "Include ALL parameters: total funding available, estimated number of awards, award range (min-max), " +
-            "period of performance (dates and months), federal sponsor with office, cost sharing, indirect costs. " +
+            "period of performance (length in months, starting on the award date), federal sponsor with office, cost sharing, indirect costs. " +
             "Use exact dollar amounts from the request. Do not round or approximate.",
             100),
 
@@ -52,7 +57,7 @@ public class RfpOrchestrationService(
         [SectionType.ReportingRequirements] = (
             "Write the Reporting Requirements section as a bulleted list. " +
             "Include: frequency (monthly/quarterly/semi-annual/annual), report type, recipient, " +
-            "and due date for each requirement. Must include a final report 90 days post-period of performance.",
+            $"and due date for each requirement. Must include a final report due {FinalReportDueDays} days after the period of performance ends.",
             80),
 
         [SectionType.BudgetRequirements] = (
@@ -80,6 +85,7 @@ public class RfpOrchestrationService(
         var rfpId = BuildRfpId(request);
         var groundingChunks = new List<GroundingChunk>();
         var sections = new Dictionary<string, string>();
+        var groundingText = new StringBuilder();
         var totalPromptTokens = 0;
         var totalCompletionTokens = 0;
 
@@ -89,12 +95,14 @@ public class RfpOrchestrationService(
         var searchPlugin = new SearchPlugin(searchClient);
         var contextJson = await searchPlugin.SearchAllSectionsAsync(request.ProgramArea, cancellationToken);
         var groundingContext = BuildGroundingContext(request, contextJson, groundingChunks);
+        groundingText.Append(groundingContext);
 
         foreach (var sectionKey in SectionType.All)
         {
             logger.LogDebug("Generating section: {Section}", sectionKey);
 
             var sectionContext = await searchPlugin.SearchCorpusAsync(sectionKey, request.ProgramArea, cancellationToken: cancellationToken);
+            groundingText.Append(FormatSectionContext(sectionContext));
             var (sectionText, promptTokens, completionTokens) = await GenerateSectionAsync(
                 sectionKey, request, groundingContext, sectionContext, cancellationToken);
 
@@ -116,6 +124,7 @@ public class RfpOrchestrationService(
             FederalSponsor = request.FederalSponsor,
             Sections = sections,
             GroundingChunks = groundingChunks,
+            GroundingText = groundingText.ToString(),
             TokenUsage = new TokenUsage
             {
                 PromptTokens = totalPromptTokens,
@@ -124,9 +133,9 @@ public class RfpOrchestrationService(
         };
     }
 
-    // Boilerplate sections: templated content, no creative grounding needed — use gpt-4o-mini.
+    // Boilerplate sections: templated content, no creative grounding needed — use gpt-6-luna.
     // Creative/grounded sections (Background, ScopeOfWork, EvaluationCriteria, FundingParameters,
-    // Eligibility) use the fine-tuned GPT-4o for domain accuracy.
+    // Eligibility) use gpt-6-sol for domain accuracy.
     private static readonly HashSet<string> MiniSections =
     [
         SectionType.ReportingRequirements,
@@ -163,6 +172,15 @@ public class RfpOrchestrationService(
             - Cost Sharing: {(request.CostSharingRequired ? "Required" : "Not required")}
             - Fiscal Year: {request.FiscalYear ?? "2024"}
             - Key Requirements: {string.Join("; ", request.KeyRequirements)}
+            - Final Report: due {FinalReportDueDays} days after the period of performance ends
+
+            REPORTS: each section is written separately, so state report types, frequencies and due dates only
+            in the Reporting Requirements section. Any other section that mentions a report names it and refers
+            to the Reporting Requirements section instead of giving its own frequency or deadline.
+
+            DATES: the period of performance is {request.PeriodOfPerformanceMonths} months starting on the award
+            date. Do not give calendar start or end dates for it; describe periods by month number (for example,
+            "by month 6") instead.
 
             GROUNDING CONTEXT FROM SIMILAR RFPs (inform style and technical content):
             {groundingContext}
@@ -189,11 +207,26 @@ public class RfpOrchestrationService(
         history.AddSystemMessage(systemMessage);
         history.AddUserMessage(userMessage);
 
+        // The gpt-6 deployments reject the legacy max_tokens with a 400, and
+        // spend part of the output limit on hidden reasoning unless told
+        // otherwise (tested against the real deployments, 2026-12).
+        // SetNewMaxCompletionTokensEnabled makes the connector send MaxTokens
+        // as max_completion_tokens; ReasoningEffort "none" disables the hidden
+        // reasoning. Proven by a stub-server request capture of the
+        // connector's outgoing requests.
+        // SKEXP0010 suppressed deliberately: SetNewMaxCompletionTokensEnabled
+        // is the only mechanism in SK 1.83.0 that emits max_completion_tokens
+        // (verified against the connector's metadata — there is no plain
+        // MaxCompletionTokens property).
+#pragma warning disable SKEXP0010
         var settings = new AzureOpenAIPromptExecutionSettings
         {
             MaxTokens = 1200,
+            SetNewMaxCompletionTokensEnabled = true,
+            ReasoningEffort = "none",
             Temperature = 0.2,
         };
+#pragma warning restore SKEXP0010
 
         var response = await chat.GetChatMessageContentAsync(history, settings, kernel, cancellationToken);
 
@@ -239,6 +272,32 @@ public class RfpOrchestrationService(
         }
     }
 
+    // The section's search results as plain text, in the same form as the shared
+    // grounding context. Only the evaluator reads this; the section prompt still
+    // gets the raw search results.
+    internal static string FormatSectionContext(string sectionContextJson)
+    {
+        try
+        {
+            var results = JsonSerializer.Deserialize<List<JsonElement>>(sectionContextJson) ?? [];
+            var sb = new StringBuilder();
+            foreach (var result in results)
+            {
+                var rfpId = result.TryGetProperty("rfp_id", out var r) ? r.GetString() : "";
+                var sectionType = result.TryGetProperty("section_type", out var t) ? t.GetString() : "";
+                var content = result.TryGetProperty("content", out var c) ? c.GetString() : "";
+                sb.AppendLine($"[RFP: {rfpId} | Section: {sectionType}]");
+                sb.AppendLine(content);
+                sb.AppendLine();
+            }
+            return sb.ToString();
+        }
+        catch (JsonException)
+        {
+            return "";
+        }
+    }
+
     // ── Streaming generation ──────────────────────────────────────────────────
 
     public record SectionStreamEvent(
@@ -248,7 +307,8 @@ public class RfpOrchestrationService(
         int Index = 0,
         int Total = 8,
         int PromptTokens = 0,
-        int CompletionTokens = 0
+        int CompletionTokens = 0,
+        string? GroundingText = null
     );
 
     public async IAsyncEnumerable<SectionStreamEvent> GenerateSectionsStreamAsync(
@@ -259,11 +319,11 @@ public class RfpOrchestrationService(
         var total = sectionKeys.Count;
         var groundingChunks = new List<GroundingChunk>();
 
-        yield return new SectionStreamEvent("started", Total: total);
-
         var searchPlugin = new SearchPlugin(searchClient);
         var contextJson = await searchPlugin.SearchAllSectionsAsync(request.ProgramArea, cancellationToken);
         var groundingContext = BuildGroundingContext(request, contextJson, groundingChunks);
+
+        yield return new SectionStreamEvent("started", Total: total, GroundingText: groundingContext);
 
         for (var i = 0; i < sectionKeys.Count; i++)
         {
@@ -273,7 +333,8 @@ public class RfpOrchestrationService(
             var (sectionText, promptTokens, completionTokens) = await GenerateSectionAsync(
                 sectionKey, request, groundingContext, sectionContext, cancellationToken);
 
-            yield return new SectionStreamEvent("section", sectionKey, sectionText, i + 1, total, promptTokens, completionTokens);
+            yield return new SectionStreamEvent("section", sectionKey, sectionText, i + 1, total, promptTokens, completionTokens,
+                FormatSectionContext(sectionContext));
         }
     }
 

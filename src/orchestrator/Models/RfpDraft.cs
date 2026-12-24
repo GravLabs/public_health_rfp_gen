@@ -25,6 +25,11 @@ public record RfpDraft
     [JsonPropertyName("grounding_chunks")]
     public List<GroundingChunk> GroundingChunks { get; init; } = [];
 
+    // The retrieved RFP text the sections were written from, so the
+    // groundedness evaluator can judge the draft against its real sources.
+    [JsonPropertyName("grounding_text")]
+    public string GroundingText { get; init; } = "";
+
     [JsonPropertyName("token_usage")]
     public TokenUsage TokenUsage { get; init; } = new();
 

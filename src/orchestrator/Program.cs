@@ -27,19 +27,19 @@ builder.Services.AddSingleton(_ => new SearchClient(searchEndpoint, "pubhealth-r
 // Semantic Kernel with Azure OpenAI
 var openAiEndpoint = builder.Configuration["AZURE_OPENAI_ENDPOINT"]
     ?? throw new InvalidOperationException("AZURE_OPENAI_ENDPOINT is required");
-var chatDeployment = builder.Configuration["AZURE_OPENAI_GPT_DEPLOYMENT"] ?? "gpt-4o";
-var miniDeployment = builder.Configuration["AZURE_OPENAI_MINI_DEPLOYMENT"] ?? "gpt-4o-mini";
+var chatDeployment = builder.Configuration["AZURE_OPENAI_GPT_DEPLOYMENT"] ?? "gpt-6-sol";
+var miniDeployment = builder.Configuration["AZURE_OPENAI_MINI_DEPLOYMENT"] ?? "gpt-6-luna";
 
 builder.Services.AddSingleton(sp =>
 {
     var kernelBuilder = Kernel.CreateBuilder();
-    // Primary: fine-tuned GPT-4o for creative/grounded sections
+    // Primary: gpt-6-sol for creative/grounded sections
     kernelBuilder.AddAzureOpenAIChatCompletion(
         deploymentName: chatDeployment,
         endpoint: openAiEndpoint,
         credentials: credential,
         serviceId: "gpt4o");
-    // Secondary: GPT-4o-mini for boilerplate sections (~15x cheaper)
+    // Secondary: gpt-6-luna for boilerplate sections (cheaper)
     kernelBuilder.AddAzureOpenAIChatCompletion(
         deploymentName: miniDeployment,
         endpoint: openAiEndpoint,

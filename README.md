@@ -19,7 +19,7 @@
 
 ## What It Does
 
-Program officers describe an RFP in plain language in Microsoft Teams. The platform retrieves relevant historical awards from AI Search, generates all 8 required sections via GPT-4o, and runs a 5-dimension evaluation gate. When the draft passes, the user clicks **Approve & Save to SharePoint** — the bot assembles a formatted Word document and uploads it directly. The full cycle takes minutes instead of weeks.
+Program officers describe an RFP in plain language in Microsoft Teams. The platform retrieves relevant historical awards from AI Search, generates all 8 required sections via gpt-6-sol and gpt-6-luna, and runs a 5-dimension evaluation gate. When the draft passes, the user clicks **Approve & Save to SharePoint** — the bot assembles a formatted Word document and uploads it directly. The full cycle takes minutes instead of weeks.
 
 **Five capabilities, all from Teams:**
 
@@ -77,16 +77,15 @@ See [docs/quickstart.html](docs/quickstart.html) for copy-pasteable commands cov
 | User-Assigned Identity | `id-pubhealth-*` | Keyless auth across all services |
 | Key Vault | `kvph*` | Secrets storage |
 | Storage Account | `stpubhealth*` | ADLS Gen2 for RFP corpus |
-| Azure OpenAI | `cog-pubhealth-oai-*` | GPT-4o, gpt-4o-mini, text-embedding-3-small |
+| AI Foundry | `cog-pubhealth-foundry-*` | Unified Cognitive Services account — gpt-6-sol, gpt-6-luna, text-embedding-3-small deployments + project workspace |
 | Document Intelligence | `cog-pubhealth-di-*` | PDF/DOCX parsing |
 | AI Search | `srch-pubhealth-*` | Hybrid + semantic search index |
-| API Management | `apim-pubhealth-*` | AI gateway (Consumption SKU) |
+| API Management | `apim-pubhealth-*` | AI gateway (Standard v2 SKU) — token budgets, usage metrics, JWT-validated access to the Foundry account |
 | Container Registry | `crpubhealth*` | Docker image storage |
 | Container Apps Environment | `cae-pubhealth-*` | API + orchestrator hosting |
-| AI Foundry Hub + Project | `mlw-pubhealth-hub/rfp-*` | AI Foundry project workspace |
 | Bot Service | `bot-pubhealth-rfp-*` | Teams channel relay |
 | Log Analytics + App Insights | `log-` / `appi-pubhealth-*` | Logs and traces |
-| Budget Alert | `pubhealth-rfp-poc-budget` | $500/mo spend guard |
+| Budget Alert | `pubhealth-rfp-poc-budget` | $2,500/mo spend guard |
 
 ---
 
@@ -129,14 +128,15 @@ cd tests && pip install -r requirements-test.txt && pytest -v
 | Variable | Value / Source | Used by |
 |---|---|---|
 | `AZURE_SUBSCRIPTION_ID` | Selected subscription ID | azd provision target |
-| `AZURE_OPENAI_ENDPOINT` | OpenAI resource | API, ingestion, evaluation |
-| `AZURE_OPENAI_GPT_DEPLOYMENT` | `gpt-4o` | API, orchestrator |
-| `AZURE_OPENAI_MINI_DEPLOYMENT` | `gpt-4o-mini` | Evaluators, classification |
+| `AZURE_OPENAI_ENDPOINT` | Foundry account endpoint (cog-pubhealth-foundry-*) in azd output, .env and local runs; the APIM gateway URL inside the containers | API, orchestrator, evaluation (containers); local ingestion (.env) |
+| `AZURE_APIM_GATEWAY_URL` | API Management gateway URL | API, orchestrator |
+| `AZURE_OPENAI_GPT_DEPLOYMENT` | `gpt-6-sol` | API, orchestrator |
+| `AZURE_OPENAI_MINI_DEPLOYMENT` | `gpt-6-luna` | Evaluators, orchestrator boilerplate sections |
 | `AZURE_OPENAI_EMBEDDING_DEPLOYMENT` | `text-embedding-3-small` | Ingestion |
 | `AZURE_SEARCH_ENDPOINT` | AI Search resource | Ingestion, orchestrator |
 | `AZURE_STORAGE_ACCOUNT` | Storage account name | Post-provision, ingestion |
 | `APPLICATIONINSIGHTS_CONNECTION_STRING` | App Insights | API, orchestrator |
-| `AZURE_AI_FOUNDRY_PROJECT_ENDPOINT` | `https://eastus.api.azureml.ms` | AI Foundry tracing |
+| `AZURE_AI_FOUNDRY_PROJECT_ENDPOINT` | `https://<account>.services.ai.azure.com/api/projects/<project>` | AI Foundry tracing |
 | `MICROSOFT_APP_ID` | Bot App Registration | Bot auth |
 | `MICROSOFT_APP_PASSWORD` | Bot App Registration secret | Bot auth |
 | `SHAREPOINT_SITE_ID` | SharePoint site | Draft upload |
@@ -161,11 +161,11 @@ cd tests && pip install -r requirements-test.txt && pytest -v
 │   └── eval_analytics.ipynb # Spark notebook → 6 Power BI Delta tables
 ├── infra/
 │   ├── main.bicep           # Root Bicep (subscription scope)
-│   └── modules/             # 14 resource modules
+│   └── modules/             # 12 resource modules
 ├── scripts/
 │   ├── install.sh           # Guided interactive installer (all 6 phases)
 │   ├── verify-setup.sh      # Post-install health check + smoke test
-│   ├── post-provision.sh    # azd post-provision hook (7 steps)
+│   ├── post-provision.sh    # azd post-provision hook (9 steps)
 │   ├── post-deploy.sh       # azd post-deploy hook
 │   └── teardown.sh          # Full resource teardown
 ├── src/
@@ -173,7 +173,7 @@ cd tests && pip install -r requirements-test.txt && pytest -v
 │   │   ├── main.py          # Endpoints including POST /export/{draft_id}
 │   │   ├── bot/bot.py       # 5 capability handlers + Adaptive Card builders
 │   │   └── sharepoint_client.py  # Graph API upload with MD→Word conversion
-│   ├── evaluation/          # 5-dimension gate (direct httpx, no SDK)
+│   ├── evaluation/          # 5-dimension gate (azure-ai-evaluation SDK)
 │   ├── orchestrator/        # Semantic Kernel (.NET) — 8-section streaming
 │   ├── ingestion/           # AI Search indexing pipeline
 │   └── agents/              # Azure AI Foundry Agent Service
@@ -192,7 +192,7 @@ Two known limitations are accepted for this POC and documented here for producti
 | Limitation | Impact | Production fix |
 |---|---|---|
 | **Draft cache is in-memory** | If the API container restarts between generation and the user clicking "Approve", the draft is lost and the user sees a 404. (The content itself isn't fully gone — every generation and edit is also archived to Fabric OneLake unconditionally — but re-approving to SharePoint after a restart isn't possible without more code.) | Replace `_draft_cache` in `src/api/main.py` with a Redis cache or Cosmos DB item with a short TTL. |
-| **APIM Consumption SKU** | Token-per-minute limiting, semantic caching, and token metric emission require APIM Standard v2. The Consumption tier used here has none of these. | Upgrade to Standard v2 (~$140/mo) and restore the full policy XML from git history. |
+| **No semantic caching on the AI Gateway** | Every request hits the model, even near-duplicate prompts (e.g. repeated evaluation calls with similar context). `llm-semantic-cache-lookup`/`-store` policies exist in APIM but aren't wired up. | Provision an Azure Managed Redis instance with the RediSearch module enabled, register it as an APIM external cache, and add the two policies to `infra/modules/apim.bicep`'s `apiPolicyXmlTemplate`. |
 
 ---
 

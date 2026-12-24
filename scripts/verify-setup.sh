@@ -16,7 +16,9 @@ warn() { printf "  ${AMBER}⚠${NC}  %s\n" "$1"; ((WARN++)) || true; }
 info() { printf "  ${DIM}·${NC}  %s\n" "$1"; }
 hdr()  { printf "\n${BOLD}${CYAN}── %s ──${NC}\n" "$1"; }
 
-get_env() { local v; v=$(azd env get-value "$1" 2>/dev/null) && echo "$v" || true; }
+# Safe azd env accessors (get_env / require_env) — see lib-env.sh for why the
+# obvious `|| echo default` pattern breaks with azd 1.30's stdout error text.
+source "$(dirname "${BASH_SOURCE[0]}")/lib-env.sh"
 
 source "$(dirname "${BASH_SOURCE[0]}")/lib-bot-identity.sh"
 
@@ -66,6 +68,7 @@ OAI_ENDPOINT=$(get_env AZURE_OPENAI_ENDPOINT)
 SEARCH_ENDPOINT=$(get_env AZURE_SEARCH_ENDPOINT)
 APPINSIGHTS=$(get_env APPLICATIONINSIGHTS_CONNECTION_STRING)
 FOUNDRY_ENDPOINT=$(get_env AZURE_AI_FOUNDRY_PROJECT_ENDPOINT)
+CONTENT_SAFETY_ENDPOINT=$(get_env AZURE_CONTENT_SAFETY_ENDPOINT)
 
 if [ -n "$SUB_ID" ]; then
   sub_name=$(az account show --subscription "$SUB_ID" --query name -o tsv 2>/dev/null || true)
@@ -82,6 +85,7 @@ fi
 [ -n "$SEARCH_ENDPOINT" ]  && ok "AZURE_SEARCH_ENDPOINT set"           || err "AZURE_SEARCH_ENDPOINT not set — run azd up first"
 [ -n "$APPINSIGHTS" ]      && ok "APPLICATIONINSIGHTS_CONNECTION_STRING set" || warn "APPLICATIONINSIGHTS_CONNECTION_STRING not set"
 [ -n "$FOUNDRY_ENDPOINT" ] && ok "AZURE_AI_FOUNDRY_PROJECT_ENDPOINT set"    || warn "AZURE_AI_FOUNDRY_PROJECT_ENDPOINT not set (set by post-provision hook)"
+[ -n "$CONTENT_SAFETY_ENDPOINT" ] && ok "AZURE_CONTENT_SAFETY_ENDPOINT set" || warn "AZURE_CONTENT_SAFETY_ENDPOINT not set — run azd up first"
 
 # ── Phase 3: Azure Resources ───────────────────────────────────────────────────
 hdr "Phase 3 · Azure Resources"
@@ -103,7 +107,7 @@ else
 
   if [ -n "$OAI_ENDPOINT" ]; then
     OAI_RES=$(echo "$OAI_ENDPOINT" | sed 's|https://||' | cut -d'.' -f1)
-    for dep in gpt-4o gpt-4o-mini text-embedding-3-small; do
+    for dep in gpt-6-sol gpt-6-luna text-embedding-3-small; do
       state=$(az cognitiveservices account deployment show \
         --name "$OAI_RES" --resource-group "$RG" --deployment-name "$dep" \
         --query "properties.provisioningState" -o tsv 2>/dev/null || true)

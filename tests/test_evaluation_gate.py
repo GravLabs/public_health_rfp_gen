@@ -159,14 +159,49 @@ def test_gate_passes_on_good_draft():
     sections = _make_full_sections()
     params = {"total_funding": 3_500_000, "period_of_performance_months": 24, "cost_sharing": "No"}
     # azure.ai.evaluation isn't installed locally; inject fake modules so gate.py's
-    # inline `from evaluators.groundedness import score_groundedness` gets our stubs
+    # inline `from evaluators.groundedness import judge_groundedness` gets our stubs
     fake_g = MagicMock()
-    fake_g.score_groundedness = MagicMock(return_value=0.9)
+    fake_g.judge_groundedness = MagicMock(return_value=(0.9, {"unsupported_claims": []}))
     fake_c = MagicMock()
     fake_c.score_coherence = MagicMock(return_value=0.85)
     with patch.dict(sys.modules, {"evaluators.groundedness": fake_g, "evaluators.coherence": fake_c}):
         decision = evaluate_draft("test-draft-001", sections, params)
     assert decision.result == GateResult.PASS
+
+
+def test_groundedness_error_does_not_skip_coherence():
+    """Coherence blocks; a failed groundedness call must not skip it."""
+    import sys
+    from gate import evaluate_draft, GateResult
+    from unittest.mock import MagicMock, patch
+    fake_g = MagicMock()
+    fake_g.judge_groundedness = MagicMock(side_effect=RuntimeError("429"))
+    fake_c = MagicMock()
+    fake_c.score_coherence = MagicMock(return_value=0.5)
+    params = {"total_funding": 3_500_000, "period_of_performance_months": 24, "cost_sharing": "No"}
+    with patch.dict(sys.modules, {"evaluators.groundedness": fake_g, "evaluators.coherence": fake_c}):
+        decision = evaluate_draft("d", _make_full_sections(), params)
+    assert decision.result == GateResult.FAIL
+    assert any("coherence" in r for r in decision.blocking_failures)
+    g = next(s for s in decision.scores if s.metric == "groundedness")
+    assert g.detail.startswith("skipped")
+
+
+def test_gate_reports_unsupported_claims_in_groundedness_detail():
+    import sys
+    from gate import evaluate_draft
+    from unittest.mock import MagicMock, patch
+    fake_g = MagicMock()
+    fake_g.judge_groundedness = MagicMock(return_value=(0.5, {"unsupported_claims": ["NotARealNet"]}))
+    fake_c = MagicMock()
+    fake_c.score_coherence = MagicMock(return_value=1.0)
+    params = {"total_funding": 3_500_000, "period_of_performance_months": 24, "cost_sharing": "No"}
+    with patch.dict(sys.modules, {"evaluators.groundedness": fake_g, "evaluators.coherence": fake_c}):
+        decision = evaluate_draft("d", _make_full_sections(), params)
+    g = next(s for s in decision.scores if s.metric == "groundedness")
+    assert g.score == 0.5 and not g.passed and "NotARealNet" in g.detail
+    # informational: a low groundedness score never blocks
+    assert not any("groundedness" in r for r in decision.blocking_failures)
 
 
 def test_gate_fails_on_incomplete_draft():
@@ -178,3 +213,164 @@ def test_gate_fails_on_incomplete_draft():
     completeness_score = next(s for s in decision.scores if s.metric == "section_completeness")
     assert not completeness_score.passed
     assert any("missing" in r.lower() for r in decision.blocking_failures)
+
+
+# ── Groundedness/coherence evaluators (azure-ai-evaluation SDK) ────────────────
+
+def test_groundedness_score_is_the_share_of_supported_claims():
+    from unittest.mock import patch
+    from evaluators import groundedness
+    with patch.object(groundedness, "_judge", return_value={"supported": 3, "unsupported": 1}):
+        assert groundedness.score_groundedness("Some RFP text.", {"total_funding": 1_000_000}) == 0.75
+    # no real-world factual claims at all: nothing is ungrounded
+    with patch.object(groundedness, "_judge", return_value={"supported": 0, "unsupported": 0}):
+        assert groundedness.score_groundedness("Some RFP text.", {}) == 1.0
+
+
+@pytest.mark.parametrize("reply", [
+    {},
+    {"unsupported_claims": ["NotARealNet"]},
+    {"supported": 3},
+    {"supported": None, "unsupported": 1},
+    {"supported": -2, "unsupported": -3},
+    {"supported": 3.9, "unsupported": 0.1},
+])
+def test_groundedness_judge_reply_without_valid_counts_is_an_error(reply):
+    from unittest.mock import patch
+    from evaluators import groundedness
+
+    with patch.object(groundedness, "_judge", return_value=reply):
+        with pytest.raises(ValueError):
+            groundedness.judge_groundedness("draft", {})
+
+
+def test_listed_unsupported_claims_count_when_the_total_misses_them():
+    from unittest.mock import patch
+    from evaluators import groundedness
+
+    reply = {"supported": 1, "unsupported": 0, "unsupported_claims": ["NotARealNet"]}
+    with patch.object(groundedness, "_judge", return_value=reply):
+        assert groundedness.judge_groundedness("draft", {})[0] == 0.5
+
+
+@pytest.mark.parametrize("claims", [["NotARealNet"] * 3, "oops", {"a": 1, "b": 2}])
+def test_repeated_or_malformed_claim_lists_do_not_inflate_unsupported(claims):
+    from unittest.mock import patch
+    from evaluators import groundedness
+
+    reply = {"supported": 9, "unsupported": 1, "unsupported_claims": claims}
+    with patch.object(groundedness, "_judge", return_value=reply):
+        assert groundedness.judge_groundedness("draft", {})[0] == 0.9
+
+
+def test_score_coherence_normalizes_sdk_likert_score():
+    from unittest.mock import patch
+    from evaluators import coherence
+    with patch.object(coherence, "_evaluator", return_value={"coherence": 5.0}):
+        score = coherence.score_coherence("Some RFP text.")
+    assert score == 1.0  # (5.0 - 1.0) / 4.0
+
+
+# ── LLM evaluators see the whole draft ──────────────────────────────────────
+
+LONG_DRAFT = "Public health laboratory surveillance. " * 500 + "END OF DRAFT"
+
+
+class _RecordingEvaluator:
+    def __init__(self, metric):
+        self.metric = metric
+        self.kwargs = None
+
+    def __call__(self, **kwargs):
+        self.kwargs = kwargs
+        return {self.metric: 5.0}
+
+
+def test_coherence_scores_the_full_text(monkeypatch):
+    from evaluators import coherence
+    recorder = _RecordingEvaluator("coherence")
+    monkeypatch.setattr(coherence, "_evaluator", recorder)
+    assert coherence.score_coherence(LONG_DRAFT) == 1.0
+    assert recorder.kwargs["response"] == LONG_DRAFT
+
+
+def test_groundedness_scores_the_full_text(monkeypatch):
+    from evaluators import groundedness
+    seen = {}
+    def judge(messages):
+        seen["user"] = messages[-1]["content"]
+        return {"supported": 1, "unsupported": 0}
+    monkeypatch.setattr(groundedness, "_judge", judge)
+    assert groundedness.score_groundedness(LONG_DRAFT, {"program_area": "PREP"}) == 1.0
+    assert seen["user"].endswith("DRAFT:\n" + LONG_DRAFT)
+
+
+# ── The evaluators are built with is_reasoning_model=True ────────────────────
+# The gpt-6 deployments reject the legacy chat-completions shape with a 400;
+# the SDK only sends the compatible shape when the evaluator is constructed
+# with is_reasoning_model=True (confirmed against the real deployments,
+# 2026-12). These tests re-import each evaluator module with the SDK classes
+# patched and assert the constructor kwargs — the full-text (>3,000 chars)
+# coverage above is the other half of the same migration.
+
+def _reload_evaluator_with_patched_sdk(module_name, sdk_class_name):
+    import importlib
+    from unittest.mock import patch
+    module = importlib.import_module(module_name)
+    with patch(f"azure.ai.evaluation.{sdk_class_name}") as mock_cls, \
+         patch("azure.ai.evaluation.AzureOpenAIModelConfiguration"), \
+         patch("azure.identity.DefaultAzureCredential"):
+        importlib.reload(module)
+    # Restore the real module before returning: the patched reload would
+    # otherwise leave _evaluator a MagicMock for the rest of the test session,
+    # and a later test could get a meaningless score instead of an error.
+    importlib.reload(importlib.import_module(module_name))
+    return mock_cls
+
+
+def test_coherence_evaluator_built_with_is_reasoning_model():
+    mock_cls = _reload_evaluator_with_patched_sdk(
+        "evaluators.coherence", "CoherenceEvaluator")
+    assert mock_cls.call_count == 1
+    assert mock_cls.call_args.kwargs.get("is_reasoning_model") is True
+
+
+def test_groundedness_judge_request_shape(monkeypatch):
+    """The gpt-6 deployments reject max_tokens with a 400: the judge sends
+    max_completion_tokens and reasoning_effort "none", and asks for JSON."""
+    from unittest.mock import MagicMock
+    from evaluators import groundedness
+    monkeypatch.setattr(groundedness, "_credential", MagicMock(**{"get_token.return_value.token": "t"}))
+    monkeypatch.setattr(groundedness, "AZURE_OPENAI_ENDPOINT", "https://example.test/")
+    sent = {}
+    class FakeClient:
+        def __init__(self, *a, **kw): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def post(self, url, headers, json):
+            sent.update(url=url, headers=headers, body=json)
+            r = MagicMock()
+            r.json.return_value = {"choices": [{"message": {"content": '{"supported": 2, "unsupported": 2}'}}]}
+            return r
+    monkeypatch.setattr(groundedness.httpx, "Client", FakeClient)
+    assert groundedness.score_groundedness("draft", {"program_area": "Flu"}) == 0.5
+    body = sent["body"]
+    assert sent["url"] == ("https://example.test/openai/deployments/gpt-6-luna"
+                           "/chat/completions?api-version=2024-06-01")
+    assert sent["headers"]["Authorization"] == "Bearer t"
+    assert "max_tokens" not in body and body["max_completion_tokens"] > 0
+    assert body["reasoning_effort"] == "none"
+    assert body["response_format"] == {"type": "json_object"}
+
+
+def test_evaluator_modules_hold_real_sdk_objects_after_the_reload_tests():
+    """Runs after the reload test above (pytest keeps definition order
+    within a file): the modules must hold the real SDK evaluator objects
+    again — not the patched reload's MagicMocks — so no later test can get a
+    meaningless score instead of an error."""
+    from unittest.mock import MagicMock
+    import azure.ai.evaluation
+    from evaluators import coherence
+
+    assert not isinstance(coherence._evaluator, MagicMock)
+    assert isinstance(coherence._evaluator, azure.ai.evaluation.CoherenceEvaluator)

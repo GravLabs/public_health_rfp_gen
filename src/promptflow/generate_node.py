@@ -63,7 +63,7 @@ def generate_node(
                 {"role": "user", "content": user_msg},
             ],
             temperature=0.3,
-            max_tokens=1024,
+            max_completion_tokens=1024,
         )
         draft[section] = resp.choices[0].message.content
 

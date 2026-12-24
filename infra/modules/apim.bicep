@@ -1,30 +1,37 @@
 // Azure API Management — AI Gateway
-// Sits between all application code and AI Foundry model deployments.
-// Provides: backend pool load balancing, semantic caching, per-consumer token budgets,
-// rate limiting, circuit breaking, and emit-token-metric for Application Insights.
+// Sits between all application code and the AI Foundry model deployments.
+// Provides per-caller token budgets and token-usage metrics emitted to
+// Application Insights -- Standard v2-only policies, hence the SKU upgrade
+// from the original Consumption tier. (Semantic caching is deferred -- see
+// the note above the policy template below.)
 //
-// Uses Consumption SKU: first 1M calls/month free, ~$3.50/1M thereafter.
-// SystemAssigned identity is granted Cognitive Services User on the OpenAI resource.
+// Auth: no API keys anywhere in this project, and this gateway is no
+// exception -- callers present the exact same Entra bearer token they
+// already fetch via DefaultAzureCredential for the Foundry resource
+// (audience https://cognitiveservices.azure.com); `validate-jwt` checks it's
+// actually this app's own managed identity before APIM authenticates to the
+// backend on the caller's behalf via its own SystemAssigned identity.
 
 param name string
 param location string
 param tags object = {}
 param publisherEmail string
 param publisherName string = 'Public Health RFP Platform'
-param openAiEndpoint string                // base GPT-4o endpoint
-param openAiFineTunedEndpoint string = ''  // fine-tuned GPT-4o endpoint (optional)
+param openAiEndpoint string
 param openAiResourceId string
 param appInsightsId string
 param appInsightsInstrumentationKey string
+param tenantId string
+param allowedClientId string // the shared user-assigned identity's clientId (identity.bicep) -- the only caller this gateway accepts
 
 // ── APIM service ─────────────────────────────────────────────────────────────
-resource apim 'Microsoft.ApiManagement/service@2023-09-01-preview' = {
+resource apim 'Microsoft.ApiManagement/service@2024-05-01' = {
   name: name
   location: location
   tags: tags
   sku: {
-    name: 'Consumption'
-    capacity: 0
+    name: 'StandardV2'
+    capacity: 1
   }
   identity: {
     type: 'SystemAssigned'
@@ -36,7 +43,7 @@ resource apim 'Microsoft.ApiManagement/service@2023-09-01-preview' = {
 }
 
 // ── Application Insights logger ───────────────────────────────────────────────
-resource logger 'Microsoft.ApiManagement/service/loggers@2023-09-01-preview' = {
+resource logger 'Microsoft.ApiManagement/service/loggers@2024-05-01' = {
   parent: apim
   name: 'appinsights-logger'
   properties: {
@@ -50,7 +57,7 @@ resource logger 'Microsoft.ApiManagement/service/loggers@2023-09-01-preview' = {
 }
 
 // ── Diagnostic settings (emit token metrics) ──────────────────────────────────
-resource diagnostic 'Microsoft.ApiManagement/service/diagnostics@2023-09-01-preview' = {
+resource diagnostic 'Microsoft.ApiManagement/service/diagnostics@2024-05-01' = {
   parent: apim
   name: 'applicationinsights'
   properties: {
@@ -64,71 +71,38 @@ resource diagnostic 'Microsoft.ApiManagement/service/diagnostics@2023-09-01-prev
   }
 }
 
-// ── Named values for endpoints ────────────────────────────────────────────────
-resource nvOpenAiEndpoint 'Microsoft.ApiManagement/service/namedValues@2023-09-01-preview' = {
+// ── Backend ───────────────────────────────────────────────────────────────────
+// One backend -- the unified AI Foundry account (see infra/modules/foundry.bicep)
+// serves gpt-6-sol, gpt-6-luna, and text-embedding-3-small off the same resource,
+// so there's nothing to pool/route between the way the pre-Foundry-migration
+// design assumed (a fine-tuned-vs-base split that was never actually built).
+resource backend 'Microsoft.ApiManagement/service/backends@2024-05-01' = {
   parent: apim
-  name: 'openai-endpoint'
+  name: 'openai'
   properties: {
-    displayName: 'openai-endpoint'
-    value: openAiEndpoint
-    secret: false
-  }
-}
-
-resource nvFineTunedEndpoint 'Microsoft.ApiManagement/service/namedValues@2023-09-01-preview' = if (!empty(openAiFineTunedEndpoint)) {
-  parent: apim
-  name: 'openai-finetuned-endpoint'
-  properties: {
-    displayName: 'openai-finetuned-endpoint'
-    value: openAiFineTunedEndpoint
-    secret: false
-  }
-}
-
-// ── Backends ──────────────────────────────────────────────────────────────────
-resource backendBase 'Microsoft.ApiManagement/service/backends@2023-09-01-preview' = {
-  parent: apim
-  name: 'openai-base'
-  properties: {
-    description: 'Base GPT-4o deployment — used for evaluation and fallback'
+    description: 'Unified AI Foundry account -- chat completions and embeddings'
     url: '${openAiEndpoint}openai'
     protocol: 'http'
     tls: { validateCertificateChain: true, validateCertificateName: true }
   }
 }
 
-resource backendFineTuned 'Microsoft.ApiManagement/service/backends@2023-09-01-preview' = if (!empty(openAiFineTunedEndpoint)) {
-  parent: apim
-  name: 'openai-finetuned'
-  properties: {
-    description: 'Fine-tuned GPT-4o — primary for RFP section generation'
-    url: '${openAiFineTunedEndpoint}openai'
-    protocol: 'http'
-    tls: { validateCertificateChain: true, validateCertificateName: true }
-  }
-}
-
-
 // ── OpenAI API surface ────────────────────────────────────────────────────────
-resource api 'Microsoft.ApiManagement/service/apis@2023-09-01-preview' = {
+resource api 'Microsoft.ApiManagement/service/apis@2024-05-01' = {
   parent: apim
   name: 'pubhealth-openai'
   properties: {
     displayName: 'PubHealth OpenAI Gateway'
-    description: 'AI Gateway — routes to fine-tuned GPT-4o with fallback, semantic caching, token budgets'
+    description: 'AI Gateway — semantic caching, token budgets, usage metrics in front of the Foundry account'
     path: 'openai'
     protocols: ['https']
-    subscriptionRequired: true
-    subscriptionKeyParameterNames: {
-      header: 'api-key'
-      query: 'api-key'
-    }
+    subscriptionRequired: false
     isCurrent: true
   }
 }
 
 // ── API operations ────────────────────────────────────────────────────────────
-resource opChatCompletions 'Microsoft.ApiManagement/service/apis/operations@2023-09-01-preview' = {
+resource opChatCompletions 'Microsoft.ApiManagement/service/apis/operations@2024-05-01' = {
   parent: api
   name: 'chat-completions'
   properties: {
@@ -146,27 +120,89 @@ resource opChatCompletions 'Microsoft.ApiManagement/service/apis/operations@2023
   }
 }
 
+resource opEmbeddings 'Microsoft.ApiManagement/service/apis/operations@2024-05-01' = {
+  parent: api
+  name: 'embeddings'
+  properties: {
+    displayName: 'Embeddings'
+    method: 'POST'
+    urlTemplate: '/deployments/{deploymentId}/embeddings'
+    templateParameters: [
+      { name: 'deploymentId', required: true, type: 'string' }
+    ]
+    request: {
+      queryParameters: [
+        { name: 'api-version', required: true, type: 'string', defaultValue: '2024-08-01-preview' }
+      ]
+    }
+  }
+}
+
 // ── API-level policy ──────────────────────────────────────────────────────────
 // Policies applied to every call through the gateway:
-//   1. Managed identity auth to OpenAI (no keys)
-//   2. Semantic caching (look up, then store on miss)
-//   3. Token rate limit per subscription
-//   4. Emit token usage metrics to App Insights
-//   5. Route to backend pool (fine-tuned → base fallback)
-resource apiPolicy 'Microsoft.ApiManagement/service/apis/policies@2023-09-01-preview' = {
-  parent: api
-  name: 'policy'
-  dependsOn: [
-    backendBase
-  ]
-  properties: {
-    format: 'rawxml'
-    value: '''
+//   1. validate-jwt -- caller must present a valid Entra token for this app's
+//      own managed identity (no API keys anywhere in this project)
+//   2. Managed identity auth from APIM to the Foundry backend
+//   3. Token-per-minute budget (llm-token-limit) -- Standard v2 only,
+//      removed on the Consumption tier in commit 4543659, restored here
+//   4. Emit token usage metrics to Application Insights (llm-emit-token-metric)
+//      -- ditto
+// No more choose/when routing: one backend now, nothing to route between.
+// Bicep's triple-quoted strings are verbatim -- ${...} is NOT interpolated
+// inside them (that's the whole point: embedding raw XML/JSON safely). The
+// tenant and client ID are therefore templated in via token replacement
+// below rather than string interpolation.
+var openIdConfigUrl = '${environment().authentication.loginEndpoint}${tenantId}/v2.0/.well-known/openid-configuration'
+// Managed-identity tokens are inconsistent about v1 vs v2 issuer format
+// depending on the audience requested -- confirmed live: a token for
+// https://cognitiveservices.azure.com/.default carries the v2 issuer below,
+// but the azure-ai-evaluation SDK's https://ai.azure.com/.default token
+// carries the older https://sts.windows.net/{tenantId}/ (v1) issuer instead.
+// openid-config's own single discovered issuer only matches one of these,
+// so both are listed explicitly to override it.
+var issuerV1 = 'https://sts.windows.net/${tenantId}/'
+var issuerV2 = '${environment().authentication.loginEndpoint}${tenantId}/v2.0'
+
+var apiPolicyXmlTemplate = '''
 <policies>
   <inbound>
     <base />
+    <validate-jwt header-name="Authorization" failed-validation-httpcode="401" failed-validation-error-message="Unauthorized">
+      <openid-config url="__OPENID_CONFIG_URL__" />
+      <audiences>
+        <audience>https://cognitiveservices.azure.com</audience>
+        <audience>https://cognitiveservices.azure.com/</audience>
+        <!-- azure-ai-evaluation's internal prompty engine (GroundednessEvaluator/
+             CoherenceEvaluator) requests a token for this audience specifically,
+             not cognitiveservices.azure.com; confirmed live via a debug
+             endpoint decoding the actual token claims: same appid (this app's
+             identity), different aud. Without this, evaluator calls through
+             the gateway get a 401 while everything else (generation, classify)
+             succeeds, since those use cognitiveservices.azure.com. -->
+        <audience>https://ai.azure.com</audience>
+        <audience>https://ai.azure.com/</audience>
+      </audiences>
+      <issuers>
+        <issuer>__ISSUER_V1__</issuer>
+        <issuer>__ISSUER_V2__</issuer>
+      </issuers>
+      <required-claims>
+        <claim name="appid" match="any">
+          <value>__ALLOWED_CLIENT_ID__</value>
+        </claim>
+      </required-claims>
+    </validate-jwt>
     <authentication-managed-identity resource="https://cognitiveservices.azure.com" />
-    <set-backend-service backend-id="openai-base" />
+    <llm-token-limit
+      tokens-per-minute="500000"
+      counter-key="@(context.Request.IpAddress)"
+      estimate-prompt-tokens="true"
+      tokens-consumed-header-name="x-tokens-consumed"
+      remaining-tokens-header-name="x-tokens-remaining" />
+    <llm-emit-token-metric namespace="PubHealthRfp">
+      <dimension name="deployment" value="@(context.Request.MatchedParameters["deploymentId"])" />
+    </llm-emit-token-metric>
+    <set-backend-service backend-id="openai" />
   </inbound>
   <backend>
     <base />
@@ -178,41 +214,26 @@ resource apiPolicy 'Microsoft.ApiManagement/service/apis/policies@2023-09-01-pre
     <base />
   </on-error>
 </policies>
-    '''
-  }
-}
+'''
+// Semantic caching (llm-semantic-cache-lookup/-store) is deliberately not
+// wired up here: as of the current AI Gateway docs it requires an Azure
+// Managed Redis instance with the RediSearch module enabled, registered as
+// an APIM external cache -- a whole additional paid resource this POC
+// doesn't provision. Deferred; see README POC Limitations.
 
-// ── Subscriptions (one per consumer) ─────────────────────────────────────────
-resource subGeneration 'Microsoft.ApiManagement/service/subscriptions@2023-09-01-preview' = {
-  parent: apim
-  name: 'sub-generation'
+resource apiPolicy 'Microsoft.ApiManagement/service/apis/policies@2024-05-01' = {
+  parent: api
+  name: 'policy'
+  dependsOn: [
+    backend
+  ]
   properties: {
-    scope: api.id
-    displayName: 'RFP Generation (Foundry Agent + Prompt Flow)'
-    state: 'active'
-    allowTracing: false
-  }
-}
-
-resource subEvaluation 'Microsoft.ApiManagement/service/subscriptions@2023-09-01-preview' = {
-  parent: apim
-  name: 'sub-evaluation'
-  properties: {
-    scope: api.id
-    displayName: 'Evaluation Gate (Groundedness, Coherence)'
-    state: 'active'
-    allowTracing: false
-  }
-}
-
-resource subAgents 'Microsoft.ApiManagement/service/subscriptions@2023-09-01-preview' = {
-  parent: apim
-  name: 'sub-agents'
-  properties: {
-    scope: api.id
-    displayName: 'Specialist Agents (Review, Regulatory, Audit)'
-    state: 'active'
-    allowTracing: false
+    format: 'rawxml'
+    value: replace(replace(replace(replace(apiPolicyXmlTemplate,
+      '__OPENID_CONFIG_URL__', openIdConfigUrl),
+      '__ALLOWED_CLIENT_ID__', allowedClientId),
+      '__ISSUER_V1__', issuerV1),
+      '__ISSUER_V2__', issuerV2)
   }
 }
 
@@ -220,6 +241,18 @@ resource subAgents 'Microsoft.ApiManagement/service/subscriptions@2023-09-01-pre
 var cognitiveServicesUserRoleId = 'a97b65f3-24c7-4388-baec-2e87135dc908'
 
 resource apimOpenAiRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  // NOTE: this name is necessarily based only on static values -- ARM
+  // requires a role assignment's `name` to be resolvable at the start of
+  // deployment, before a SystemAssigned identity's principalId exists, so
+  // it can't be included here (BCP120). That means if APIM is ever deleted
+  // and recreated, its new SystemAssigned identity gets a new principalId
+  // but this resource keeps the SAME deterministic name, and ARM will
+  // reject the redeploy with RoleAssignmentUpdateNotPermitted ("principal
+  // ID ... not allowed to be updated"). Fix: find and delete the stale
+  // assignment first -- `az role assignment list --resource-group <rg>
+  // --role "Cognitive Services User"`, confirm its principalId no longer
+  // resolves via `az ad sp show`, then `az role assignment delete --ids
+  // <id>` -- before re-running azd provision.
   name: guid(apim.id, openAiResourceId, cognitiveServicesUserRoleId)
   scope: resourceGroup()
   properties: {
@@ -233,6 +266,3 @@ resource apimOpenAiRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
 output gatewayUrl string = apim.properties.gatewayUrl
 output apimName string = apim.name
 output apimPrincipalId string = apim.identity.principalId
-output generationSubscriptionKeySecretName string = subGeneration.name
-output evaluationSubscriptionKeySecretName string = subEvaluation.name
-output agentsSubscriptionKeySecretName string = subAgents.name
