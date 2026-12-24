@@ -347,6 +347,32 @@ async def test_on_message_audit_budget_parses_dollar_amount():
     assert card["body"][0]["text"] == "Budget Audit"
 
 
+def test_budget_card_never_hides_an_unallowable_line():
+    items = [{"item": f"Reagent {i}", "allowable": True} for i in range(14)]
+    items.append({"item": "Alcohol for staff party", "allowable": False})
+    texts = str(bot._budget_card({"line_items": items, "flags": []}, "x"))
+    assert "Alcohol for staff party" in texts
+    assert "5 more allowable lines not shown" in texts
+
+    many_bad = [{"item": f"Bad {i}", "allowable": False} for i in range(13)]
+    texts = str(bot._budget_card({"line_items": many_bad, "flags": []}, "x"))
+    assert "Bad 12" in texts and "not shown" not in texts
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text,route,expected", [
+    ("Please review this proposal from Lab X for funding", "/review", "Proposal review error"),
+    ("Check this $2,500,000 budget for allowable costs", "/audit_budget", "Budget audit error"),
+])
+async def test_on_message_reports_a_failed_review_or_audit(text, route, expected):
+    routes = {("POST", route): _mock_response(status_code=500)}
+    with patch("bot.httpx.AsyncClient", side_effect=_client_factory(routes)):
+        ctx = FakeTurnContext(text=text)
+        await bot.RfpBotHandler().on_message_activity(ctx)
+
+    assert expected in _text_of(ctx.sent[-1])
+
+
 @pytest.mark.asyncio
 async def test_on_message_regulatory_watch_success():
     routes = {("POST", "/regulatory_watch"): _mock_response(json_data={

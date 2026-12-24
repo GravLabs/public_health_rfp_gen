@@ -58,6 +58,9 @@ class RfpDraft(BaseModel):
     generated_at: str
     sections: dict[str, str]
     grounding_chunks: list[GroundingChunk] = []
+    # The retrieved RFP text the sections were written from; the groundedness
+    # evaluator judges the draft against it.
+    grounding_text: str = ""
     token_usage: TokenUsage = TokenUsage()
     sharepoint_url: Optional[str] = None
     fabric_lakehouse_path: Optional[str] = None

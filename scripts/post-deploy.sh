@@ -6,10 +6,13 @@ set -e
 echo "=== Post-deploy: updating Bot Service endpoint ==="
 
 source "$(dirname "${BASH_SOURCE[0]}")/lib-bot-identity.sh"
+# Safe azd env accessors — see lib-env.sh for why the obvious
+# `|| echo default` pattern breaks with azd 1.30's stdout error text.
+source "$(dirname "${BASH_SOURCE[0]}")/lib-env.sh"
 
-RESOURCE_GROUP=$(azd env get-value AZURE_RESOURCE_GROUP 2>/dev/null || echo "")
-BOT_NAME=$(azd env get-value AZURE_BOT_NAME 2>/dev/null || echo "")
-CLIENT_ID=$(azd env get-value AZURE_CLIENT_ID 2>/dev/null || echo "")
+RESOURCE_GROUP=$(get_env AZURE_RESOURCE_GROUP)
+BOT_NAME=$(get_env AZURE_BOT_NAME)
+CLIENT_ID=$(get_env AZURE_CLIENT_ID)
 
 if [ -z "$RESOURCE_GROUP" ] || [ -z "$BOT_NAME" ]; then
   echo "  ⚠ AZURE_RESOURCE_GROUP or AZURE_BOT_NAME not set — skipping bot endpoint update"
@@ -48,7 +51,7 @@ API_APP_NAME=$(az containerapp list \
   --resource-group "$RESOURCE_GROUP" \
   --query "[?tags.\"azd-service-name\"=='api'].name | [0]" \
   -o tsv 2>/dev/null || echo "")
-BOT_APP_SECRET=$(azd env get-value BOT_APP_SECRET 2>/dev/null || echo "")
+BOT_APP_SECRET=$(get_env BOT_APP_SECRET)
 if [ -n "$API_APP_NAME" ]; then
   ENV_VARS=("PUBLIC_API_URL=https://$API_FQDN")
   ENV_VAR_NAMES=("PUBLIC_API_URL")
@@ -68,7 +71,7 @@ azd env set BOT_MESSAGING_ENDPOINT "$MESSAGING_ENDPOINT"
 
 echo ""
 echo "=== Verifying bot identity end to end ==="
-BOT_APP_ID_CHECK=$(azd env get-value BOT_APP_ID 2>/dev/null || echo "")
+BOT_APP_ID_CHECK=$(get_env BOT_APP_ID)
 if [ -n "$BOT_APP_ID_CHECK" ]; then
   if bot_identity_ensure "$BOT_APP_ID_CHECK"; then
     echo "  Sending a live test message via Direct Line (bypasses Teams entirely)..."
