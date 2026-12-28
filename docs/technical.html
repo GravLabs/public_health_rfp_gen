@@ -812,12 +812,12 @@ flowchart TD
           <tr>
             <td>Groundedness scoring</td>
             <td><code>gpt-6-luna</code></td>
-            <td>Structured 1–5 Likert rubric; ~20× cheaper than gpt-6-sol</td>
+            <td>Counts the draft's real-world factual claims and checks each against the sources; ~20× cheaper than gpt-6-sol</td>
           </tr>
           <tr>
             <td>Coherence scoring</td>
             <td><code>gpt-6-luna</code></td>
-            <td>Same as groundedness — deterministic rubric, not creative reasoning</td>
+            <td>Structured 1–5 Likert rubric — deterministic judging, not creative reasoning</td>
           </tr>
           <tr>
             <td>Parameter accuracy audit</td>
@@ -849,13 +849,14 @@ flowchart TD
 &lt;<span class="kw">set-backend-service</span> backend-id=<span class="str">"openai"</span> /&gt;</code></pre>
 
     <h3>Evaluator configuration</h3>
-    <p>Evaluators authenticate with <code>DefaultAzureCredential</code> like every other service in this project — no subscription key. <code>credential</code> is passed to the evaluator's own constructor, not embedded in <code>model_config</code> (the SDK's config validation rejects it there).</p>
-    <pre><code><span class="comment"># src/evaluation/evaluators/groundedness.py</span>
+    <p>Evaluators authenticate with <code>DefaultAzureCredential</code> like every other service in this project — no subscription key. For the SDK coherence evaluator, <code>credential</code> is passed to the evaluator's own constructor, not embedded in <code>model_config</code> (the SDK's config validation rejects it there). The groundedness judge calls the chat completions endpoint directly with a bearer token from the same credential.</p>
+    <pre><code><span class="comment"># src/evaluation/evaluators/coherence.py</span>
 model_config = AzureOpenAIModelConfiguration(
     azure_endpoint=os.getenv(<span class="str">"AZURE_OPENAI_ENDPOINT"</span>),   <span class="comment"># the APIM gateway URL</span>
     azure_deployment=os.getenv(<span class="str">"AZURE_OPENAI_MINI_DEPLOYMENT"</span>, <span class="str">"gpt-6-luna"</span>),
 )
-evaluator = GroundednessEvaluator(model_config=model_config, credential=DefaultAzureCredential())</code></pre>
+evaluator = CoherenceEvaluator(model_config=model_config, credential=DefaultAzureCredential(),
+                               is_reasoning_model=True)</code></pre>
 
     <h3>Estimated cost impact</h3>
     <p>The evaluation gate scores each generated draft once, as a whole; two of its five evaluators call a model. Routing groundedness and coherence to gpt-6-luna reduces evaluation cost by approximately <strong>95%</strong> vs. running all evaluation on gpt-6-sol.</p>
@@ -976,7 +977,7 @@ flowchart TD
   <!-- ── Evaluation Gate ─────────────────────────────────────────────────────── -->
   <section id="evaluation">
     <h2>Evaluation Gate — 5 Dimensions</h2>
-    <p>Two evaluators are AI-assisted via the <code>azure-ai-evaluation</code> SDK (<code>GroundednessEvaluator</code>, <code>CoherenceEvaluator</code>), judged by the <code>AZURE_OPENAI_MINI_DEPLOYMENT</code> deployment (default <code>gpt-6-luna</code>); three are rule-based. Four dimensions block a draft that falls below their threshold; groundedness is reported but never blocks — the gate grounds against the input parameters, not retrieved document chunks, so a low score is informational. Individual failures return dimension-level failure reasons.</p>
+    <p>Two evaluators are AI-assisted, both judged by the <code>AZURE_OPENAI_MINI_DEPLOYMENT</code> deployment (default <code>gpt-6-luna</code>): coherence uses the <code>azure-ai-evaluation</code> SDK's <code>CoherenceEvaluator</code>, and groundedness uses a custom judge prompt. Three are rule-based. Four dimensions block a draft that falls below their threshold; groundedness is reported but never blocks. The groundedness judge accepts only what the request parameters and the retrieved RFP excerpts say, so a true background fact missing from them counts as unsupported and good drafts typically score below 1.0. If either model call fails, that dimension is recorded as skipped, never as a score, and the other still runs. Individual failures return dimension-level failure reasons.</p>
 
     <div class="table-wrap">
       <table>
@@ -986,9 +987,9 @@ flowchart TD
         <tbody>
           <tr>
             <td><strong>Groundedness</strong></td>
-            <td>AI-assisted (azure-ai-evaluation, gpt-6-luna judge)</td>
+            <td>AI-assisted (custom judge prompt, gpt-6-luna)</td>
             <td class="right">≥ 0.85</td>
-            <td>Draft scored against the request parameters and the excerpts of similar RFPs it was written from — informational, never blocking</td>
+            <td>Share of the draft's real-world factual claims (programs, agencies, regulations, standards, facts) supported by the request parameters and the excerpts of similar RFPs it was written from; terms the RFP sets for itself are not judged — informational, never blocking</td>
           </tr>
           <tr>
             <td><strong>Completeness</strong></td>
@@ -1018,26 +1019,19 @@ flowchart TD
       </table>
     </div>
 
-    <h3>Evaluator pattern (azure-ai-evaluation SDK)</h3>
-    <pre><code><span class="comment"># src/evaluation/evaluators/groundedness.py</span>
-<span class="kw">from</span> azure.ai.evaluation <span class="kw">import</span> AzureOpenAIModelConfiguration, GroundednessEvaluator
-
-_model_config = AzureOpenAIModelConfiguration(
-    azure_endpoint=os.getenv(<span class="str">"AZURE_OPENAI_ENDPOINT"</span>, <span class="str">""</span>),
-    azure_deployment=os.getenv(<span class="str">"AZURE_OPENAI_MINI_DEPLOYMENT"</span>, <span class="str">"gpt-6-luna"</span>),
-)
-<span class="comment"># is_reasoning_model=True: without it the SDK sends the legacy</span>
-<span class="comment"># chat-completions shape the gpt-6 deployments reject with a 400.</span>
-_evaluator = GroundednessEvaluator(
-    model_config=_model_config,
-    credential=DefaultAzureCredential(),
-    is_reasoning_model=True,
-)
-
-result = _evaluator(query=<span class="str">"Generate a federal public health cooperative agreement RFP..."</span>,
-                    response=generated_text,
-                    context=params_summary + retrieved_rfp_excerpts)
-score = (float(result.get(<span class="str">"groundedness"</span>, 3.0)) - 1.0) / 4.0  <span class="comment"># Likert 1–5 → 0–1</span></code></pre>
+    <h3>Groundedness judge</h3>
+    <pre><code><span class="comment"># src/evaluation/evaluators/groundedness.py (simplified)</span>
+body = {
+    <span class="str">"messages"</span>: [
+        {<span class="str">"role"</span>: <span class="str">"system"</span>, <span class="str">"content"</span>: JUDGE_INSTRUCTIONS},  <span class="comment"># count real-world factual claims only</span>
+        {<span class="str">"role"</span>: <span class="str">"user"</span>, <span class="str">"content"</span>: <span class="str">f"PARAMETERS:\n{params}\n\nSOURCES:\n{excerpts}\n\nDRAFT:\n{draft}"</span>},
+    ],
+    <span class="str">"max_completion_tokens"</span>: 1500, <span class="str">"reasoning_effort"</span>: <span class="str">"none"</span>,
+    <span class="str">"temperature"</span>: 0, <span class="str">"response_format"</span>: {<span class="str">"type"</span>: <span class="str">"json_object"</span>},
+}
+verdict = _judge(body)   <span class="comment"># {"supported": n, "unsupported": m, "unsupported_claims": [...]}</span>
+<span class="comment"># Counts must be non-negative integers, or the gate records the score as skipped.</span>
+score = supported / (supported + unsupported) <span class="kw">if</span> supported + unsupported <span class="kw">else</span> 1.0</code></pre>
 
     <p>Key files: <code>src/evaluation/gate.py</code>, <code>src/evaluation/evaluators/groundedness.py</code>, <code>src/evaluation/evaluators/completeness.py</code>, <code>src/evaluation/evaluators/parameter_accuracy.py</code>, <code>src/evaluation/evaluators/compliance.py</code>, <code>src/evaluation/evaluators/coherence.py</code>.</p>
   </section>
